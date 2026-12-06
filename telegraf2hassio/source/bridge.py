@@ -3,9 +3,9 @@
 import hashlib
 import json
 import logging
+import re
 import time
 
-VERSION = "0.1"
 HA_PREFIX = "homeassistant/sensor"
 STATE_PREFIX = "telegraf2ha"
 
@@ -16,7 +16,15 @@ log = logging.getLogger(__name__)
 
 
 def cleanout_string(string):
-    return string.replace("-", "_").replace("/", "_")
+    """Make a name safe for IDs. Replaces '-' and '/' (as before) and any other
+    character that is not a letter, digit or '_'."""
+    return re.sub(r"[^a-zA-Z0-9_]", "_", string)
+
+
+def topic_safe(string):
+    """Make a name safe as a level of a discovery topic, which HA only accepts
+    as [a-zA-Z0-9_-]. Keeps '-', so topics that were valid stay the same."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", string)
 
 
 class RateCalculator:
@@ -41,8 +49,9 @@ class RateCalculator:
 
 
 class telegraf_mqtt_bridge:
-    def __init__(self, transmit_callback, calc_rate=""):
+    def __init__(self, transmit_callback, calc_rate="", sw_version="dev"):
         self.transmit = transmit_callback
+        self.sw_version = sw_version
         # calc_rate is a comma separated list of measurement UIDs
         self.rates = {uid: RateCalculator() for uid in calc_rate.split(",") if uid}
         # unique_id -> (discovery topic, discovery payload)
@@ -95,7 +104,7 @@ class telegraf_mqtt_bridge:
 
         new = [self._announce(host, sensor, base_name, field, value) for field, value in fields.items()]
 
-        self.transmit(f"{STATE_PREFIX}/{host}/{sensor}/data", json.dumps(fields))
+        self.transmit(self._state_topic(host, sensor), json.dumps(fields))
 
         if any(new):
             log.info(f"Added sensor: {STATE_PREFIX}/{host}/{sensor}/[{','.join(fields)}]")
@@ -131,6 +140,10 @@ class telegraf_mqtt_bridge:
                 fields[f"{field}_dt"] = calc.rate(value, t)
         return fields
 
+    @staticmethod
+    def _state_topic(host, sensor):
+        return f"{STATE_PREFIX}/{topic_safe(host)}/{sensor}/data"
+
     def _announce(self, host, sensor, base_name, field, value):
         """Publish the discovery config of a field the first time it is seen."""
         unique_id = f"{host}_{sensor}_{field}"
@@ -138,29 +151,35 @@ class telegraf_mqtt_bridge:
             return False
 
         config = {
-            "name": f"{host}_{base_name}_{field}",
-            "state_topic": f"{STATE_PREFIX}/{host}/{sensor}/data",
+            # HA prefixes the device (host) name itself
+            "name": f"{base_name}_{field}",
+            "state_topic": self._state_topic(host, sensor),
             "device": {
-                "identifiers": "bridge",
-                "model": "your_bridge",
+                # One device per Telegraf host
+                "identifiers": [f"telegraf2ha_{cleanout_string(host)}"],
+                "model": "Telegraf host",
                 "name": host,
-                "sw_version": VERSION,
+                "sw_version": self.sw_version,
                 "manufacturer": "telegraf2ha",
             },
             "unique_id": unique_id,
             "platform": "mqtt",
         }
 
+        # value_json["x"] rather than value_json.x: field names may contain
+        # characters such as '-' or '.'
+        ref = f"value_json[{json.dumps(field)}]"
+
         # Telegraf fields can be numbers, booleans or strings (e.g. inputs.system "os").
         # Only numeric fields can be rounded and carry a unit of measurement.
         if isinstance(value, (int, float)):
             config["unit_of_measurement"] = ""
-            config["value_template"] = f"{{{{ value_json.{field} | round(2) }}}}"
+            config["value_template"] = f"{{{{ {ref} | round(2) }}}}"
         else:
             # Text sensor: no unit, otherwise HA expects a numeric state
-            config["value_template"] = f"{{{{ value_json.{field} }}}}"
+            config["value_template"] = f"{{{{ {ref} }}}}"
 
-        topic = f"{HA_PREFIX}/{host}/{sensor}_{field}/config"
+        topic = f"{HA_PREFIX}/{topic_safe(host)}/{sensor}_{topic_safe(field)}/config"
         self.announced[unique_id] = (topic, config)
         log.info(f"Added measurement UID: {cleanout_string(unique_id)}")
         self.transmit(topic, json.dumps(config), retain=True)

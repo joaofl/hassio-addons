@@ -25,6 +25,8 @@ def parse_args():
     all_args.add_argument("--topic", required=False, default="telegraf/#")
     all_args.add_argument("--calc", required=False, default="")
     all_args.add_argument("--log-level", required=False, default="info")
+    all_args.add_argument("--version", required=False, default="dev",
+                          help="add-on version, shown as the device's software version")
     return vars(all_args.parse_args())
 
 
@@ -53,7 +55,7 @@ def main():
         client.publish(topic, payload, retain=retain)
 
     # Pass the data transmit callback and the list of values to calculate
-    tp = telegraf_mqtt_bridge(transmit, args['calc'])
+    tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'])
 
     def on_connect(client, userdata, flags, rc, properties=None):
         if rc != 0:
