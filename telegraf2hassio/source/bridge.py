@@ -28,24 +28,24 @@ def topic_safe(string):
 
 
 class RateCalculator:
-    """Rate of change of one field between two consecutive metrics."""
+    """Rate of change of one counter field between consecutive metrics."""
 
     def __init__(self):
-        self._prev_value = 0
-        self._prev_t = 0.0
+        self._prev = None  # (value, timestamp) of the previous sample
+        self._rate = 0.0   # last computed rate, 0.0 until there are two samples
 
     def rate(self, value, t):
-        delta = value - self._prev_value
-        rate = float(delta) / (t - self._prev_t)
-
-        self._prev_value = value
-        self._prev_t = t
-
-        # First time being called: no previous known value
-        if value == delta:
-            rate = 0.0
-
-        return rate
+        if self._prev is not None:
+            prev_value, prev_t = self._prev
+            if t <= prev_t:
+                # Duplicate or out-of-order metric: keep the previous sample
+                return self._rate
+            if value >= prev_value:
+                self._rate = (value - prev_value) / (t - prev_t)
+            # else: the counter was reset (e.g. after a reboot). Keep the last
+            # rate rather than reporting a huge negative one, and count from here.
+        self._prev = (value, t)
+        return self._rate
 
 
 class telegraf_mqtt_bridge:
@@ -136,8 +136,12 @@ class telegraf_mqtt_bridge:
         fields = dict(fields)
         for field, value in list(fields.items()):
             calc = self.rates.get(cleanout_string(f"{host}_{sensor}_{field}"))
-            if calc is not None:
-                fields[f"{field}_dt"] = calc.rate(value, t)
+            if calc is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                log.warning(f"Cannot calculate the rate of non-numeric field {host}_{sensor}_{field}")
+                continue
+            fields[f"{field}_dt"] = calc.rate(value, t)
         return fields
 
     @staticmethod
