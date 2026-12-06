@@ -48,7 +48,12 @@ if bashio::config.has_value 'calc_rate'; then
     CALC_RATE=$(bashio::config 'calc_rate')
 fi
 
-export MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASS CALC_RATE
+EXPIRE_AFTER=0
+if bashio::config.has_value 'expire_after'; then
+    EXPIRE_AFTER=$(bashio::config 'expire_after')
+fi
+
+export MQTT_HOST MQTT_PORT MQTT_USER MQTT_PASS CALC_RATE EXPIRE_AFTER
 export TELEGRAF_TOPIC="$(bashio::config 'telegraf_topic')"
 export LOG_LEVEL="$(bashio::config 'log_level')"
 

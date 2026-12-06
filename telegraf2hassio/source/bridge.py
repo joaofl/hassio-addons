@@ -8,6 +8,8 @@ import time
 
 HA_PREFIX = "homeassistant/sensor"
 STATE_PREFIX = "telegraf2ha"
+# "online"/"offline" while the add-on is (not) connected
+AVAILABILITY_TOPIC = f"{STATE_PREFIX}/status"
 
 # Tags whose values are appended to the metric name, so that e.g. two disks
 # become two sensors: device/interface (disk, net), feature/chip (sensors),
@@ -23,6 +25,30 @@ def cleanout_string(string):
     """Make a name safe for IDs. Replaces '-' and '/' (as before) and any other
     character that is not a letter, digit or '_'."""
     return re.sub(r"[^a-zA-Z0-9_]", "_", string)
+
+
+def sensor_class(plugin, field):
+    """Unit, device class and state class of a numeric field.
+
+    Every numeric field gets a state class, so that Home Assistant keeps
+    long-term statistics. Well known Telegraf fields also get a unit."""
+    if field.endswith("_dt"):
+        # Rate calculated by calc_rate
+        if sensor_class(plugin, field[:-3]).get("device_class") == "data_size":
+            return {"unit_of_measurement": "B/s", "device_class": "data_rate", "state_class": "measurement"}
+        return {"state_class": "measurement"}
+    if field.endswith("_percent") or (plugin == "cpu" and field.startswith("usage_")):
+        return {"unit_of_measurement": "%", "state_class": "measurement"}
+    if plugin == "system" and field == "uptime":
+        return {"unit_of_measurement": "s", "device_class": "duration", "state_class": "measurement"}
+    if (plugin == "sensors" and field.startswith("temp_") and not field.endswith("_alarm")) \
+            or (plugin == "temp" and field == "temp"):
+        return {"unit_of_measurement": "°C", "device_class": "temperature", "state_class": "measurement"}
+    if plugin == "net" and field in ("bytes_recv", "bytes_sent"):
+        return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "total_increasing"}
+    if plugin in ("mem", "disk", "swap") and field in ("total", "used", "free", "available"):
+        return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "measurement"}
+    return {"state_class": "measurement"}
 
 
 def topic_safe(string):
@@ -53,9 +79,12 @@ class RateCalculator:
 
 
 class telegraf_mqtt_bridge:
-    def __init__(self, transmit_callback, calc_rate="", sw_version="dev"):
+    def __init__(self, transmit_callback, calc_rate="", sw_version="dev", expire_after=0):
         self.transmit = transmit_callback
         self.sw_version = sw_version
+        # Seconds after which HA shows a sensor as unavailable when no new
+        # value arrives, e.g. because its host is down. 0 disables it.
+        self.expire_after = expire_after
         # calc_rate is a comma separated list of measurement UIDs
         self.rates = {uid: RateCalculator() for uid in calc_rate.split(",") if uid}
         # unique_id -> (discovery topic, discovery payload)
@@ -106,7 +135,8 @@ class telegraf_mqtt_bridge:
         base_name, sensor = self._sensor_name(metric)
         fields = self._add_rates(host, sensor, metric["fields"], metric.get("timestamp") or time.time())
 
-        new = [self._announce(host, sensor, base_name, field, value) for field, value in fields.items()]
+        new = [self._announce(host, sensor, base_name, metric["name"], field, value)
+               for field, value in fields.items()]
 
         self.transmit(self._state_topic(host, sensor), json.dumps(fields))
 
@@ -151,7 +181,7 @@ class telegraf_mqtt_bridge:
     def _state_topic(host, sensor):
         return f"{STATE_PREFIX}/{topic_safe(host)}/{sensor}/data"
 
-    def _announce(self, host, sensor, base_name, field, value):
+    def _announce(self, host, sensor, base_name, plugin, field, value):
         """Publish the discovery config of a field the first time it is seen."""
         unique_id = f"{host}_{sensor}_{field}"
         if unique_id in self.announced:
@@ -171,7 +201,10 @@ class telegraf_mqtt_bridge:
             },
             "unique_id": unique_id,
             "platform": "mqtt",
+            "availability_topic": AVAILABILITY_TOPIC,
         }
+        if self.expire_after:
+            config["expire_after"] = self.expire_after
 
         # value_json["x"] rather than value_json.x: field names may contain
         # characters such as '-' or '.'
@@ -179,8 +212,10 @@ class telegraf_mqtt_bridge:
 
         # Telegraf fields can be numbers, booleans or strings (e.g. inputs.system "os").
         # Only numeric fields can be rounded and carry a unit of measurement.
-        if isinstance(value, (int, float)):
-            config["unit_of_measurement"] = ""
+        if isinstance(value, bool):
+            config["value_template"] = f"{{{{ {ref} | round(2) }}}}"
+        elif isinstance(value, (int, float)):
+            config.update(sensor_class(plugin, field))
             config["value_template"] = f"{{{{ {ref} | round(2) }}}}"
         else:
             # Text sensor: no unit, otherwise HA expects a numeric state

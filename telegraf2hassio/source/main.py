@@ -9,7 +9,7 @@ import uuid
 
 from paho.mqtt import client as mqtt_client
 
-from bridge import HA_PREFIX, STATE_PREFIX, telegraf_mqtt_bridge
+from bridge import AVAILABILITY_TOPIC, HA_PREFIX, STATE_PREFIX, telegraf_mqtt_bridge
 
 # Home Assistant publishes "online" here when it (re)starts
 HA_STATUS_TOPIC = "homeassistant/status"
@@ -39,6 +39,8 @@ def parse_args():
     all_args.add_argument("--topic", default=env("TELEGRAF_TOPIC", "telegraf/#"))
     all_args.add_argument("--calc", default=env("CALC_RATE", ""),
                           help="comma separated measurement UIDs to add a rate of change for")
+    all_args.add_argument("--expire-after", type=int, default=int(env("EXPIRE_AFTER") or 0),
+                          help="seconds without data after which sensors become unavailable, 0 to disable")
     all_args.add_argument("--log-level", default=env("LOG_LEVEL", "info"), choices=LOG_LEVELS)
     all_args.add_argument("--version", default=env("ADDON_VERSION", "dev"),
                           help="add-on version, shown as the device's software version")
@@ -67,18 +69,21 @@ def main():
         client.enable_logger(logging.getLogger("paho"))
     if args['user']:
         client.username_pw_set(args['user'], args['pass'])
+    # Sensors become unavailable in HA when the add-on loses its connection
+    client.will_set(AVAILABILITY_TOPIC, "offline", retain=True)
 
     def transmit(topic, payload, retain=False):
         client.publish(topic, payload, retain=retain)
 
     # Pass the data transmit callback and the list of values to calculate
-    tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'])
+    tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'], args['expire_after'])
 
     def on_connect(client, userdata, flags, rc, properties=None):
         if rc != 0:
             log.error(f"MQTT broker refused the connection: {rc}")
             return
         log.info("Connected to MQTT Broker!")
+        client.publish(AVAILABILITY_TOPIC, "online", retain=True)
         # Subscribe on every connect: after a broker restart the new session
         # has no subscriptions.
         client.subscribe([(args['topic'], 0), (HA_STATUS_TOPIC, 0)])
@@ -113,6 +118,8 @@ def main():
 
     def stop(*_):
         log.info("Stopping")
+        # A clean disconnect does not trigger the will, so say it ourselves
+        client.publish(AVAILABILITY_TOPIC, "offline", retain=True)
         client.disconnect()
 
     signal.signal(signal.SIGTERM, stop)

@@ -25,5 +25,6 @@ schema:
   mqtt_pass: password?
   telegraf_topic: str
   calc_rate: str?
+  expire_after: int(0,)?
   log_level: list(trace|debug|info|notice|warning|error|fatal)
 
