@@ -1,65 +1,105 @@
 #!/usr/bin/python3
+"""Bridge Telegraf MQTT metrics to Home Assistant MQTT discovery sensors."""
 
-import logging
-from paho.mqtt import client as mqtt_client
-from bridge import telegraf_mqtt_bridge
 import argparse
+import logging
+import signal
+import uuid
 
-# This function is called when a message is received from the MQTT broker.
-# The message is then passed to the telegraf_mqtt_bridge
-# for processing, which in turn will call the data_transmit
-# function to publish the modified data to the MQTT broker
-# to be consumed by Home Assistant.
-def data_received(client, userdata, data):
-    tp.send(data)
+from paho.mqtt import client as mqtt_client
 
-def data_transmit(topic, payload, retain=False):
-    # logging.debug(f"Publishing to {topic} the payload {payload}")
-    client.publish(topic, payload, retain=retain)
+from bridge import HA_PREFIX, STATE_PREFIX, telegraf_mqtt_bridge
 
-def on_connect(client, userdata, flags, rc):
-    if rc == 0:
-        logging.info("Connected to MQTT Broker!")
-    else:
-        logging.info("Failed to connect, return code %d\n", rc)
+# Home Assistant publishes "online" here when it (re)starts
+HA_STATUS_TOPIC = "homeassistant/status"
+
+log = logging.getLogger("telegraf2hassio")
 
 
-# logger = logging.getLogger(__name__)
-logging.basicConfig(
-    format='[%(asctime)s] %(levelname)-2s %(message)s',
-    level=logging.INFO,
-    datefmt='%H:%M:%S')
+def parse_args():
+    all_args = argparse.ArgumentParser()
+    all_args.add_argument("--user", required=False)
+    all_args.add_argument("--pass", required=False)
+    all_args.add_argument("--broker-ip", required=False, default="192.168.1.5")
+    all_args.add_argument("--port", required=False, default=1883)
+    all_args.add_argument("--topic", required=False, default="telegraf/#")
+    all_args.add_argument("--calc", required=False, default="")
+    all_args.add_argument("--log-level", required=False, default="info")
+    return vars(all_args.parse_args())
 
 
-# Construct an argument parser
-all_args = argparse.ArgumentParser()
+def make_client():
+    client_id = f"telegraf2hassio-{uuid.uuid4().hex[:8]}"
+    # paho-mqtt 2.x needs the callback API version as first argument, 1.x does
+    # not know it. The callbacks below accept both signatures.
+    if hasattr(mqtt_client, "CallbackAPIVersion"):
+        return mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2, client_id=client_id)
+    return mqtt_client.Client(client_id=client_id)
 
-# Add arguments to the parser
-all_args.add_argument("--user", required=False)
-all_args.add_argument("--pass", required=False)
-all_args.add_argument("--broker-ip", required=False, default="192.168.1.5")
-all_args.add_argument("--port", required=False, default=1883)
-all_args.add_argument("--topic", required=False, default="telegraf/#")
-all_args.add_argument("--calc", required=False, default="")
-all_args.add_argument("--log-level", required=False, default="info")
 
-args = vars(all_args.parse_args())
+def main():
+    args = parse_args()
 
-## Configure client
-client = mqtt_client.Client("telegraf2mqtt")
-# client.enable_logger(logger)
-client.username_pw_set(args['user'], args['pass'])
-client.on_connect = on_connect
-client.on_message = data_received
+    logging.basicConfig(
+        format='[%(asctime)s] %(levelname)-2s %(message)s',
+        level=logging.INFO,
+        datefmt='%H:%M:%S')
 
-# Connect to HA broker, and subscribe to telegraf topics
-client.connect(args['broker_ip'], int(args['port']))
-client.subscribe(args['topic'])
+    client = make_client()
+    if args['user']:
+        client.username_pw_set(args['user'], args['pass'])
 
-# Pass the data transmit callback and the list of
-# values to calculate
-tp = telegraf_mqtt_bridge(data_transmit, args['calc'])
+    def transmit(topic, payload, retain=False):
+        client.publish(topic, payload, retain=retain)
 
-logging.info("Setup finished")
+    # Pass the data transmit callback and the list of values to calculate
+    tp = telegraf_mqtt_bridge(transmit, args['calc'])
 
-client.loop_forever()
+    def on_connect(client, userdata, flags, rc, properties=None):
+        if rc != 0:
+            log.error(f"MQTT broker refused the connection: {rc}")
+            return
+        log.info("Connected to MQTT Broker!")
+        # Subscribe on every connect: after a broker restart the new session
+        # has no subscriptions.
+        client.subscribe([(args['topic'], 0), (HA_STATUS_TOPIC, 0)])
+        # The broker may have lost the retained discovery configs too
+        tp.announce_all()
+
+    def on_disconnect(client, userdata, *rest):
+        # paho 1.x passes (rc), 2.x passes (flags, reason_code, properties)
+        rc = rest[0] if len(rest) == 1 else rest[1]
+        if rc != 0:
+            log.warning(f"Disconnected from MQTT broker ({rc}), reconnecting")
+
+    def on_message(client, userdata, msg):
+        if msg.topic == HA_STATUS_TOPIC:
+            if msg.payload == b"online":
+                log.info("Home Assistant started, announcing the sensors again")
+                tp.announce_all()
+            return
+        # Our own publishes, in case the Telegraf topic filter is broad (e.g. "#")
+        if msg.topic.startswith((f"{STATE_PREFIX}/", f"{HA_PREFIX}/")):
+            return
+        try:
+            tp.handle(msg.topic, msg.payload)
+        except Exception:
+            # Never let one message stop the loop
+            log.exception(f"Failed to handle message on {msg.topic}")
+
+    client.on_connect = on_connect
+    client.on_disconnect = on_disconnect
+    client.on_message = on_message
+
+    signal.signal(signal.SIGTERM, lambda *_: client.disconnect())
+
+    client.reconnect_delay_set(min_delay=1, max_delay=60)
+    # Keep retrying until the broker is up, e.g. while Home Assistant boots
+    client.connect_async(args['broker_ip'], int(args['port']))
+
+    log.info("Setup finished")
+    client.loop_forever(retry_first_connection=True)
+
+
+if __name__ == "__main__":
+    main()

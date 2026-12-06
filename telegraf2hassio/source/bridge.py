@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import time
 
 VERSION = "0.1"
 HA_PREFIX = "homeassistant/sensor"
@@ -47,18 +48,50 @@ class telegraf_mqtt_bridge:
         # unique_id -> (discovery topic, discovery payload)
         self.announced = {}
 
-    def send(self, data):
-        self.handle(data.payload)
-
-    def handle(self, payload):
+    def handle(self, topic, payload):
+        """Process one MQTT message from Telegraf. Bad messages are logged and skipped."""
         try:
-            metric = json.loads(payload)
-        except Exception as e:
-            log.error(f"Failed to decode data payload. Ignoring message. Error description: {e}")
+            data = json.loads(payload)
+        except ValueError as err:
+            log.warning(f"Ignoring non-JSON message on {topic}: {err}")
             return
-        host = metric["tags"]["host"]
+
+        # With batching enabled, Telegraf's JSON serializer wraps the metrics
+        # in {"metrics": [...]}
+        if isinstance(data, dict) and isinstance(data.get("metrics"), list):
+            metrics = data["metrics"]
+        else:
+            metrics = [data]
+
+        for metric in metrics:
+            try:
+                self._handle_metric(topic, metric)
+            except Exception:
+                log.exception(f"Failed to process metric on {topic}: {str(metric)[:300]}")
+
+    def announce_all(self):
+        """Publish again every discovery config, e.g. after Home Assistant restarted."""
+        for topic, config in self.announced.values():
+            self.transmit(topic, json.dumps(config), retain=True)
+
+    def _handle_metric(self, topic, metric):
+        if not (isinstance(metric, dict)
+                and isinstance(metric.get("name"), str)
+                and isinstance(metric.get("fields"), dict) and metric["fields"]
+                and isinstance(metric.get("tags", {}), dict)):
+            log.warning(f"Ignoring message on {topic} that is not a Telegraf JSON metric: {str(metric)[:300]}")
+            return
+
+        metric.setdefault("tags", {})
+        # Telegraf omits the host tag with omit_hostname = true. Its default
+        # MQTT topic is <prefix>/<host>/<plugin>, so fall back to that.
+        host = metric["tags"].get("host")
+        if not host:
+            levels = topic.split("/")
+            host = levels[-2] if len(levels) >= 3 else "telegraf"
+
         base_name, sensor = self._sensor_name(metric)
-        fields = self._add_rates(host, sensor, metric["fields"], metric["timestamp"])
+        fields = self._add_rates(host, sensor, metric["fields"], metric.get("timestamp") or time.time())
 
         new = [self._announce(host, sensor, base_name, field, value) for field, value in fields.items()]
 
