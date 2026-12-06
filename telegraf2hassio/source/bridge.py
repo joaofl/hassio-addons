@@ -9,8 +9,12 @@ import time
 HA_PREFIX = "homeassistant/sensor"
 STATE_PREFIX = "telegraf2ha"
 
-# Tags appended to the metric name, so that e.g. two disks become two sensors
-ID_TAGS = ("device", "interface", "feature")
+# Tags whose values are appended to the metric name, so that e.g. two disks
+# become two sensors: device/interface (disk, net), feature/chip (sensors),
+# cpu (cpu with percpu), name (diskio), sensor (temp), container_name (docker).
+# Up to 0.1.4 only the first three were used: keep them first, so that sensors
+# without the other tags keep their names.
+ID_TAGS = ("device", "interface", "feature", "cpu", "chip", "sensor", "name", "container_name")
 
 log = logging.getLogger(__name__)
 
@@ -116,9 +120,8 @@ class telegraf_mqtt_bridge:
         name = metric["name"]
 
         # Use tag values to differentiate measurements with same name
-        if len(tags) > 1:
-            for tag in ID_TAGS:
-                name += ("_" + tags.get(tag, "")).rstrip("_")
+        for tag in ID_TAGS:
+            name += ("_" + tags.get(tag, "")).rstrip("_")
 
         # Append a suffix derived from the field names, to differ metrics with the
         # same name but different fields (e.g. the several "system" metrics).
