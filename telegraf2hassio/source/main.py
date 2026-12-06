@@ -3,6 +3,7 @@
 
 import argparse
 import logging
+import os
 import signal
 import uuid
 
@@ -13,19 +14,33 @@ from bridge import HA_PREFIX, STATE_PREFIX, telegraf_mqtt_bridge
 # Home Assistant publishes "online" here when it (re)starts
 HA_STATUS_TOPIC = "homeassistant/status"
 
+# The add-on's log levels (bashio's) mapped to Python's
+LOG_LEVELS = {
+    "trace": logging.DEBUG,
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "notice": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "fatal": logging.CRITICAL,
+}
+
 log = logging.getLogger("telegraf2hassio")
 
 
 def parse_args():
+    # Defaults come from the environment, as set by run.sh
+    env = os.environ.get
     all_args = argparse.ArgumentParser()
-    all_args.add_argument("--user", required=False)
-    all_args.add_argument("--pass", required=False)
-    all_args.add_argument("--broker-ip", required=False, default="192.168.1.5")
-    all_args.add_argument("--port", required=False, default=1883)
-    all_args.add_argument("--topic", required=False, default="telegraf/#")
-    all_args.add_argument("--calc", required=False, default="")
-    all_args.add_argument("--log-level", required=False, default="info")
-    all_args.add_argument("--version", required=False, default="dev",
+    all_args.add_argument("--user", default=env("MQTT_USER"))
+    all_args.add_argument("--pass", default=env("MQTT_PASS"))
+    all_args.add_argument("--broker-ip", default=env("MQTT_HOST", "localhost"))
+    all_args.add_argument("--port", type=int, default=int(env("MQTT_PORT") or 1883))
+    all_args.add_argument("--topic", default=env("TELEGRAF_TOPIC", "telegraf/#"))
+    all_args.add_argument("--calc", default=env("CALC_RATE", ""),
+                          help="comma separated measurement UIDs to add a rate of change for")
+    all_args.add_argument("--log-level", default=env("LOG_LEVEL", "info"), choices=LOG_LEVELS)
+    all_args.add_argument("--version", default=env("ADDON_VERSION", "dev"),
                           help="add-on version, shown as the device's software version")
     return vars(all_args.parse_args())
 
@@ -44,10 +59,12 @@ def main():
 
     logging.basicConfig(
         format='[%(asctime)s] %(levelname)-2s %(message)s',
-        level=logging.INFO,
+        level=LOG_LEVELS[args['log_level']],
         datefmt='%H:%M:%S')
 
     client = make_client()
+    if args['log_level'] == "trace":
+        client.enable_logger(logging.getLogger("paho"))
     if args['user']:
         client.username_pw_set(args['user'], args['pass'])
 
@@ -75,6 +92,7 @@ def main():
             log.warning(f"Disconnected from MQTT broker ({rc}), reconnecting")
 
     def on_message(client, userdata, msg):
+        log.debug(f"Received on {msg.topic}: {msg.payload[:300]!r}")
         if msg.topic == HA_STATUS_TOPIC:
             if msg.payload == b"online":
                 log.info("Home Assistant started, announcing the sensors again")
@@ -93,11 +111,15 @@ def main():
     client.on_disconnect = on_disconnect
     client.on_message = on_message
 
-    signal.signal(signal.SIGTERM, lambda *_: client.disconnect())
+    def stop(*_):
+        log.info("Stopping")
+        client.disconnect()
+
+    signal.signal(signal.SIGTERM, stop)
 
     client.reconnect_delay_set(min_delay=1, max_delay=60)
     # Keep retrying until the broker is up, e.g. while Home Assistant boots
-    client.connect_async(args['broker_ip'], int(args['port']))
+    client.connect_async(args['broker_ip'], args['port'])
 
     log.info("Setup finished")
     client.loop_forever(retry_first_connection=True)
