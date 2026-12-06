@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.6] Bug fixing
+- Support text (string) fields, e.g. `os` from `inputs.system`. They are now announced
+  as text sensors instead of failing on the `round(2)` template.
+
+(Thanks to @plord12 for reporting the bug)
+
 ## [0.1.4] Bug fixing
 - Fix issue with wildcard characters in sensor names.
 

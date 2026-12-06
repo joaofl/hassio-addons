@@ -108,7 +108,8 @@ class telegraf_mqtt_bridge():
         current_sensor, is_new_s = current_host.add_sensor(sensor_name)
         # Add unknown measurements to each sensor 
         for measurement_name in self.__get_measurements_list(jdata):
-            _, is_new_m = current_sensor.add_measurement(measurement_name)
+            value = jdata['fields'][measurement_name]
+            _, is_new_m = current_sensor.add_measurement(measurement_name, value)
             
             if is_new_m:
                 uid = self.__get_unique_id(jdata, measurement_name)
@@ -194,18 +195,21 @@ class sensor():
         self.measurements = {}
         self.parent_host = parent_host
 
-    def add_measurement(self, measurement_name):
+    def add_measurement(self, measurement_name, value):
         current_measurement = self.measurements.get(measurement_name)
         if current_measurement is None:
-            current_measurement = measurement(self, measurement_name)
+            current_measurement = measurement(self, measurement_name, value)
             self.measurements[measurement_name] = current_measurement
             return current_measurement, True
         
         return current_measurement, False
 
 class measurement():    
-    def __init__(self, parent_sensor, name) -> None:
+    def __init__(self, parent_sensor, name, value) -> None:
         self.name = name
+        # Telegraf fields can be numbers, booleans or strings (e.g. inputs.system "os").
+        # Only numeric fields can be rounded and carry a unit of measurement.
+        self.is_numeric = isinstance(value, (int, float))
         self.parent_sensor = parent_sensor
         self.topic = f"{HA_PREFIX}/{self.parent_sensor.parent_host.name}/{self.parent_sensor.name}_{self.name}"
         self.uid = f"{self.parent_sensor.parent_host.name}_{self.parent_sensor.name}_{self.name}"
@@ -214,13 +218,18 @@ class measurement():
             # "~": self.topic,
             "name": f"{self.parent_sensor.parent_host.name}_{self.parent_sensor.name[0:-3]}_{self.name}",
             "state_topic": f"{STATE_PREFIX}/{self.parent_sensor.parent_host.name}/{self.parent_sensor.name}/data",
-            "unit_of_measurement": "",
             "device": self.parent_sensor.parent_host.info,
             "unique_id": self.uid,
             "platform": "mqtt",
-            # Make the template such that we can use the telegraph topic straight
-            "value_template": f"{{{{ value_json.{self.name} | round(2) }}}}",
         }
+
+        # Make the template such that we can use the telegraph topic straight
+        if self.is_numeric:
+            config_payload["unit_of_measurement"] = ""
+            config_payload["value_template"] = f"{{{{ value_json.{self.name} | round(2) }}}}"
+        else:
+            # Text sensor: no unit, otherwise HA expects a numeric state
+            config_payload["value_template"] = f"{{{{ value_json.{self.name} }}}}"
 
         # If it is a new measumente, announce it to hassio
         self.parent_sensor.parent_host.parent_listener.transmit_callback(f"{self.topic}/config", json.dumps(config_payload), retain=True)
