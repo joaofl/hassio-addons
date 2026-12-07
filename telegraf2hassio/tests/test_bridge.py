@@ -1,0 +1,208 @@
+"""Tests of the Telegraf to Home Assistant translation.
+
+Run from the add-on folder with: python3 -m unittest discover tests
+"""
+
+import json
+import logging
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "source"))
+
+from bridge import RateCalculator, sensor_class, telegraf_mqtt_bridge  # noqa: E402
+
+logging.disable(logging.CRITICAL)
+
+
+def metric(name, fields, host="srv", timestamp=100, **tags):
+    tags = {"host": host, **tags} if host else tags
+    return {"name": name, "tags": tags, "timestamp": timestamp, "fields": fields}
+
+
+class BridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.published = []
+        self.bridge = self.make_bridge()
+
+    def make_bridge(self, **kwargs):
+        return telegraf_mqtt_bridge(lambda topic, payload, retain=False:
+                               self.published.append((topic, payload, retain)), **kwargs)
+
+    def send(self, payload, topic="telegraf/srv/plugin"):
+        if not isinstance(payload, (bytes, str)):
+            payload = json.dumps(payload)
+        self.bridge.handle(topic, payload)
+
+    def configs(self):
+        """Published discovery configs, by unique_id."""
+        return {json.loads(p)["unique_id"]: (t, json.loads(p))
+                for t, p, _ in self.published if t.endswith("/config")}
+
+    def config(self, field):
+        """The discovery config of the (only) sensor of this field."""
+        [config] = [c for uid, (_, c) in self.configs().items() if uid.endswith(f"_{field}")]
+        return config
+
+    def data(self):
+        return [(t, json.loads(p)) for t, p, _ in self.published if t.endswith("/data")]
+
+
+class TestDiscovery(BridgeTest):
+    def test_ids_and_topics_stay_compatible(self):
+        # Names, IDs and topics of sensors that existed before 0.2.0 must not
+        # change, or users get duplicate entities. Expected values are what
+        # 0.1.4 published for the same metrics.
+        self.send(metric("disk", {"free": 1, "used": 2}, device="sda1", fstype="ext4", path="/"))
+        self.send(metric("net", {"bytes_recv": 1}, interface="eth0"))
+        self.send(metric("system", {"load1": 0.5}))
+        self.assertEqual(set(self.configs()), {
+            "srv_disk_sda1_0f_free", "srv_disk_sda1_0f_used",
+            "srv_net_eth0_5a_bytes_recv",
+            "srv_system_a1_load1",
+        })
+        topic, config = self.configs()["srv_disk_sda1_0f_free"]
+        self.assertEqual(topic, "homeassistant/sensor/srv/disk_sda1_0f_free/config")
+        self.assertEqual(config["state_topic"], "telegraf2ha/srv/disk_sda1_0f/data")
+
+    def test_text_fields(self):
+        # https://github.com/joaofl/hassio-addons/issues/43
+        self.send(metric("system", {"os": "linux", "uptime": 5}))
+        os_config = self.config("os")
+        self.assertEqual(os_config["value_template"], '{{ value_json["os"] }}')
+        self.assertNotIn("unit_of_measurement", os_config)
+        self.assertNotIn("state_class", os_config)
+        uptime_config = self.config("uptime")
+        self.assertEqual(uptime_config["value_template"], '{{ value_json["uptime"] | round(2) }}')
+
+    def test_one_device_per_host(self):
+        # https://github.com/joaofl/hassio-addons/issues/37
+        self.send(metric("system", {"load1": 0.5}, host="pi"))
+        self.send(metric("system", {"load1": 0.5}, host="nas"))
+        devices = {c["device"]["name"]: c["device"]["identifiers"] for _, c in self.configs().values()}
+        self.assertEqual(devices, {"pi": ["telegraf2ha_pi"], "nas": ["telegraf2ha_nas"]})
+
+    def test_entity_name_leaves_out_host(self):
+        # HA prefixes the device name itself
+        self.send(metric("system", {"load1": 0.5}))
+        self.assertEqual(self.configs()["srv_system_a1_load1"][1]["name"], "system_load1")
+
+    def test_topics_only_use_valid_characters(self):
+        self.send(metric("x", {"bytes-recv": 1, "temp.input": 2}, host="nas.lan"))
+        topics = sorted(t for t, _ in self.configs().values())
+        self.assertEqual(len(topics), 2)
+        self.assertRegex(topics[0], r"^homeassistant/sensor/nas_lan/x_[0-9a-f]{2}_bytes-recv/config$")
+        self.assertRegex(topics[1], r"^homeassistant/sensor/nas_lan/x_[0-9a-f]{2}_temp_input/config$")
+        self.assertRegex(self.data()[0][0], r"^telegraf2ha/nas_lan/x_[0-9a-f]{2}/data$")
+
+    def test_template_quotes_field_names(self):
+        self.send(metric("x", {"bytes-recv": 1}))
+        config = next(iter(self.configs().values()))[1]
+        self.assertEqual(config["value_template"], '{{ value_json["bytes-recv"] | round(2) }}')
+
+    def test_tags_tell_metrics_apart(self):
+        for cpu in ("cpu0", "cpu1", "cpu-total"):
+            self.send(metric("cpu", {"usage_idle": 1.0}, cpu=cpu))
+        for chip in ("coretemp-isa-0000", "nvme-pci-0100"):
+            self.send(metric("sensors", {"temp_input": 40.0}, chip=chip, feature="temp1"))
+        self.assertEqual(len({t for t, _ in self.data()}), 5)
+
+    def test_sensor_classes(self):
+        self.send(metric("net", {"bytes_recv": 1}, interface="eth0"))
+        self.send(metric("cpu", {"usage_idle": 1.0}, cpu="cpu-total"))
+        self.send(metric("x", {"flag": True}))
+        configs = [c for _, c in self.configs().values()]
+        net, cpu, flag = configs
+        self.assertEqual((net["unit_of_measurement"], net["device_class"], net["state_class"]),
+                         ("B", "data_size", "total_increasing"))
+        self.assertEqual((cpu["unit_of_measurement"], cpu["state_class"]), ("%", "measurement"))
+        self.assertNotIn("state_class", flag)
+        self.assertEqual(sensor_class("system", "load1"), {"state_class": "measurement"})
+        self.assertEqual(sensor_class("net", "bytes_sent_dt")["unit_of_measurement"], "B/s")
+
+    def test_availability_and_expire_after(self):
+        self.send(metric("system", {"load1": 0.5}))
+        config = next(iter(self.configs().values()))[1]
+        self.assertEqual(config["availability_topic"], "telegraf2ha/status")
+        self.assertNotIn("expire_after", config)
+
+        self.published.clear()
+        self.bridge = self.make_bridge(expire_after=60)
+        self.send(metric("system", {"load1": 0.5}))
+        self.assertEqual(next(iter(self.configs().values()))[1]["expire_after"], 60)
+
+    def test_configs_are_retained_and_announced_once(self):
+        self.send(metric("system", {"load1": 0.5}))
+        self.send(metric("system", {"load1": 0.6}))
+        configs = [p for t, p, r in self.published if t.endswith("/config")]
+        self.assertEqual(len(configs), 1)
+        self.assertTrue(all(r for t, _, r in self.published if t.endswith("/config")))
+        self.assertEqual([d for _, d in self.data()], [{"load1": 0.5}, {"load1": 0.6}])
+
+    def test_announce_all(self):
+        self.send(metric("system", {"load1": 0.5, "load5": 0.4}))
+        self.published.clear()
+        self.bridge.announce_all()
+        self.assertEqual(len(self.configs()), 2)
+
+
+class TestBadInput(BridgeTest):
+    def test_bad_messages_are_skipped(self):
+        # https://github.com/joaofl/hassio-addons/issues/25
+        for payload in (b"not json", b"[1, 2]", b'{"foo": 1}', b'{"name": "x", "fields": {}}',
+                        b'{"name": "x", "fields": "nope"}', b"\xff"):
+            self.send(payload)
+        self.assertEqual(self.published, [])
+        self.send(metric("system", {"load1": 0.5}))
+        self.assertEqual(len(self.data()), 1)
+
+    def test_batch_format(self):
+        self.send({"metrics": [metric("system", {"load1": 0.5}), {"bad": 1},
+                               metric("mem", {"used": 1})]})
+        self.assertEqual(len(self.data()), 2)
+
+    def test_error_in_one_metric_does_not_stop_the_batch(self):
+        # Passes validation, then fails (tags are strings in Telegraf)
+        broken = metric("system", {"load1": 0.5}, host=12)
+        self.send({"metrics": [broken, metric("mem", {"used": 1})]})
+        self.assertEqual(len(self.data()), 1)
+
+    def test_host_from_topic_when_tag_missing(self):
+        self.send(metric("mem", {"used": 1}, host=None), topic="telegraf/pi/mem")
+        self.assertEqual(self.data()[0][0], "telegraf2ha/pi/mem_69/data")
+
+    def test_missing_timestamp(self):
+        self.bridge = self.make_bridge(calc_rate="srv_mem_69_used")
+        m = metric("mem", {"used": 1})
+        del m["timestamp"]
+        self.send(m)
+        self.assertEqual(self.data()[0][1], {"used": 1, "used_dt": 0.0})
+
+
+class TestRates(BridgeTest):
+    def test_calc_rate_adds_dt_field(self):
+        self.bridge = self.make_bridge(calc_rate="srv_net_eth0_5a_bytes_recv")
+        self.send(metric("net", {"bytes_recv": 1000}, interface="eth0", timestamp=100))
+        self.send(metric("net", {"bytes_recv": 3000}, interface="eth0", timestamp=110))
+        self.assertEqual([d["bytes_recv_dt"] for _, d in self.data()], [0.0, 200.0])
+        self.assertIn("srv_net_eth0_5a_bytes_recv_dt", self.configs())
+
+    def test_non_numeric_field_is_skipped(self):
+        self.bridge = self.make_bridge(calc_rate="srv_system_e0_os")
+        self.send(metric("system", {"os": "linux"}))
+        self.assertEqual(self.data()[0][1], {"os": "linux"})
+
+    def test_rate_calculator(self):
+        r = RateCalculator()
+        self.assertEqual(r.rate(0, 100), 0.0)      # first sample
+        self.assertEqual(r.rate(1000, 110), 100.0)  # counter starting at 0
+        self.assertEqual(r.rate(1000, 110), 100.0)  # same timestamp: no division by zero
+        self.assertEqual(r.rate(900, 105), 100.0)   # out of order: ignored
+        self.assertEqual(r.rate(3000, 120), 200.0)
+        self.assertEqual(r.rate(50, 130), 200.0)    # counter reset: no negative rate
+        self.assertEqual(r.rate(1050, 140), 100.0)  # counts from the reset value
+
+
+if __name__ == "__main__":
+    unittest.main()
