@@ -33,11 +33,14 @@ def sensor_class(plugin, field):
 
     Every numeric field gets a state class, so that Home Assistant keeps
     long-term statistics. Well known Telegraf fields also get a unit."""
-    if field.endswith("_dt"):
-        # Rate calculated by calc_rate
-        if sensor_class(plugin, field[:-3]).get("device_class") == "data_size":
-            return {"unit_of_measurement": "B/s", "device_class": "data_rate", "state_class": "measurement"}
-        return {"state_class": "measurement"}
+    for suffix in ("_dt", "_rate"):
+        # Rate of a counter: calculated by calc_rate (_dt) or by Telegraf's
+        # derivative aggregator (_rate)
+        if field.endswith(suffix):
+            if sensor_class(plugin, field[:-len(suffix)]).get("device_class") == "data_size":
+                return {"unit_of_measurement": "B/s", "device_class": "data_rate",
+                        "state_class": "measurement"}
+            return {"state_class": "measurement"}
     if field.endswith("_percent") or (plugin == "cpu" and field.startswith("usage_")):
         return {"unit_of_measurement": "%", "state_class": "measurement"}
     if plugin == "system" and field == "uptime":
@@ -45,7 +48,9 @@ def sensor_class(plugin, field):
     if (plugin == "sensors" and field.startswith("temp_") and not field.endswith("_alarm")) \
             or (plugin == "temp" and field == "temp"):
         return {"unit_of_measurement": "°C", "device_class": "temperature", "state_class": "measurement"}
-    if plugin == "net" and field in ("bytes_recv", "bytes_sent"):
+    if (plugin == "net" and field in ("bytes_recv", "bytes_sent")) \
+            or (plugin == "diskio" and field in ("read_bytes", "write_bytes")):
+        # Counters since boot
         return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "total_increasing"}
     if field.endswith("_bytes"):
         # e.g. fields renamed with Telegraf's multifile input

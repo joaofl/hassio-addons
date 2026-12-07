@@ -50,7 +50,7 @@ it is never updated.
 
 ### 3. Configure it
 
-Start from the example [telegraf.conf](resources/telegraf.conf): it reports about 17
+Start from the example [telegraf.conf](resources/telegraf.conf): it reports about 20
 metrics every 30 s. What the app needs from Telegraf:
 
 ```toml
@@ -95,7 +95,7 @@ All options are optional except `telegraf_topic` and `log_level`.
 | `log_level` | `info` by default; `debug` logs every message received. |
 | `mqtt_broker`, `mqtt_port` | An external MQTT broker. Leave out to use Home Assistant's (e.g. the Mosquitto broker app). |
 | `mqtt_user`, `mqtt_pass` | Login for that broker. Leave out to use the credentials Home Assistant provides, or for a broker without authentication. |
-| `calc_rate` | Comma-separated sensor IDs to add a rate of change for, see below. |
+| `calc_rate` | Comma-separated sensor IDs to add a rate of change for. Prefer Telegraf's derivative aggregator, see below. |
 | `expire_after` | Seconds without data after which a sensor shows as unavailable, e.g. when its server is down. A few times the Telegraf interval works well. Off by default. |
 | `cleanup_after` | Hours without data after which a sensor is removed from Home Assistant, see below. Off by default; 168 (a week) is a good value. |
 
@@ -113,22 +113,32 @@ the field, e.g.:
 | `temp,sensor=coretemp_package_id_0 temp` | `sensor.myserver_temp_coretemp_package_id_0_temp` |
 
 Numeric sensors keep long-term statistics, and well known fields get a unit:
-percentages, bytes (and fields ending in `_bytes`), uptime and temperatures.
+percentages, bytes (and fields ending in `_bytes`), byte rates, uptime and temperatures.
 Text fields, such as `os` from `inputs.system`, become text sensors.
 
-### Rates (`calc_rate`)
+### Rates
 
-Telegraf reports counters, such as the bytes received by a network interface. To also
-get their rate per second, list their sensor IDs in `calc_rate`:
+Telegraf reports counters, such as the bytes received by a network interface or read
+from a disk. Let Telegraf turn them into rates per second, with its
+[derivative aggregator](https://github.com/influxdata/telegraf/tree/master/plugins/aggregators/derivative)
+(as in the example config):
 
-```yaml
-calc_rate: myserver_net_eth0_51_bytes_recv,myserver_net_eth0_51_bytes_sent,myserver_diskio_sda_60_read_bytes,myserver_diskio_sda_60_write_bytes
+```toml
+[[aggregators.derivative]]
+  period = "30s"          # the agent's interval
+  max_roll_over = 10      # lets each rate span from one interval to the next
+  namepass = ["net", "diskio"]
 ```
 
-The ID has a 2-character suffix after the metric name (`51` above), which the app
-logs when a sensor is first seen: look for `Added measurement UID:` in its log. Each rate
-becomes another sensor, ending in `_dt`. A decrease is taken as a counter reset (e.g.
-after a reboot), and the previous rate is kept.
+Each counter gets a rate field ending in `_rate`, e.g.
+`sensor.myserver_net_eth0_bytes_recv_rate`, in B/s.
+
+The app can also calculate rates itself, as earlier versions did: list sensor IDs in
+`calc_rate`, e.g. `myserver_net_eth0_51_bytes_recv`, and each gets a rate sensor ending
+in `_dt`. The ID has a 2-character suffix after the metric name (`51` here), which the
+app logs when a sensor is first seen: look for `Added measurement UID:` in its log.
+The aggregator is simpler to set up, and keeps the configuration of a server in one
+place.
 
 ### Removing old sensors (`cleanup_after`)
 

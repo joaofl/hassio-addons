@@ -27,9 +27,12 @@ New
   `expire_after` seconds without data.
 - New `cleanup_after` option: removes sensors (and empty devices) that got no data
   for that many hours, e.g. after removing a Telegraf input or host.
+- Rates from Telegraf's derivative aggregator (fields ending in `_rate`) get a unit,
+  e.g. B/s for network and disk throughput: an alternative to `calc_rate` that needs
+  no sensor IDs.
 - Option names and descriptions in the configuration UI.
-- Documentation on setting up Telegraf (MQTT login, password, keeping it small), a
-  lightweight example Telegraf config, and an example dashboard with built-in cards.
+- Documentation on setting up Telegraf (MQTT login, password, keeping it small, rates),
+  a lightweight example Telegraf config, and an example dashboard.
 
 Dependencies
 - paho-mqtt 2.2.0 from PyPI, replacing Alpine's 1.6.1. Base image pinned to Alpine 3.24

@@ -121,6 +121,16 @@ class TestDiscovery(BridgeTest):
         self.assertEqual(sensor_class("system", "load1"), {"state_class": "measurement"})
         self.assertEqual(sensor_class("net", "bytes_sent_dt")["unit_of_measurement"], "B/s")
 
+    def test_rate_fields(self):
+        # calc_rate (_dt) and Telegraf's derivative aggregator (_rate)
+        for field in ("bytes_recv_dt", "bytes_recv_rate"):
+            self.assertEqual(sensor_class("net", field), {
+                "unit_of_measurement": "B/s", "device_class": "data_rate",
+                "state_class": "measurement"})
+        self.assertEqual(sensor_class("diskio", "write_bytes_rate")["device_class"], "data_rate")
+        self.assertEqual(sensor_class("diskio", "write_bytes")["state_class"], "total_increasing")
+        self.assertEqual(sensor_class("system", "load1_rate"), {"state_class": "measurement"})
+
     def test_availability_and_expire_after(self):
         self.send(metric("system", {"load1": 0.5}))
         config = next(iter(self.configs().values()))[1]

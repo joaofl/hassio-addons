@@ -28,7 +28,9 @@ configuration:
     name: Rates
     description: >-
       Comma-separated sensor IDs (as in the log, "Added measurement UID") of counters
-      to also report as a rate per second, in a sensor ending in _dt.
+      to also report as a rate per second, in a sensor ending in _dt. Telegraf's
+      derivative aggregator does this at the source, and is simpler: see the
+      documentation.
   expire_after:
     name: Unavailable after (seconds)
     description: >-
