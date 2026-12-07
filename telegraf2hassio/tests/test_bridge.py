@@ -246,6 +246,17 @@ class TestCleaner(unittest.TestCase):
         self.assertEqual(self.cleared, [("homeassistant/sensor/srv/cpu_44_usage_idle/config", "", True)])
         self.assertEqual(self.cleaner.sweep(), [])  # only once
 
+    def test_field_that_stops_on_a_busy_topic(self):
+        # calc_rate turned off: bytes_recv_dt stops, bytes_recv goes on, same topic
+        for field in ("bytes_recv", "bytes_recv_dt", "we.ird\"name"):
+            self.cleaner.config_seen(f"homeassistant/sensor/srv/net_{field}/config", json.dumps({
+                "state_topic": "telegraf2ha/srv/net_51/data",
+                "value_template": f"{{{{ value_json[{json.dumps(field)}] | round(2) }}}}"}))
+        self.now += 3000
+        self.cleaner.data_seen("telegraf2ha/srv/net_51/data", ["bytes_recv", "we.ird\"name"])
+        self.now += 1000
+        self.assertEqual(self.cleaner.sweep(), ["homeassistant/sensor/srv/net_bytes_recv_dt/config"])
+
     def test_keeps_saved_times_until_configs_arrive(self):
         self.cleaner.last_seen = {"telegraf2ha/srv/cpu_44/data": 900.0}
         self.assertEqual(self.cleaner.sweep(), [])

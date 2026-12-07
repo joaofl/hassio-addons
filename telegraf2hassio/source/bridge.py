@@ -266,8 +266,12 @@ class StaleSensorCleaner:
         self.max_age = max_age
         self.state_file = state_file
         self.clock = clock
-        self.configs = {}    # discovery topic -> state topic, of this add-on's sensors
-        self.last_seen = {}  # state topic -> time of the last data
+        # The fields of a measurement share its state topic, and each sensor
+        # picks its own with value_template: a field that stops coming (e.g.
+        # an option turned off) leaves the topic going. So data is tracked per
+        # field, under "<state topic>#<field>".
+        self.configs = {}    # discovery topic -> key, of this add-on's sensors
+        self.last_seen = {}  # key -> time of the last data
         self._load()
 
     def config_seen(self, topic, payload):
@@ -277,18 +281,38 @@ class StaleSensorCleaner:
             self.configs.pop(topic, None)
             return
         try:
-            state_topic = json.loads(payload).get("state_topic")
+            config = json.loads(payload)
+            state_topic = config.get("state_topic")
         except (ValueError, AttributeError):
             return
         if not isinstance(state_topic, str) or not state_topic.startswith(f"{STATE_PREFIX}/"):
             return  # another integration's sensor
-        self.configs[topic] = state_topic
+        key = self._key(state_topic, self._field(config.get("value_template")))
+        self.configs[topic] = key
         # Sensors not seen before (e.g. when cleanup was just enabled) get the
         # whole max_age from now, before they are removed.
-        self.last_seen.setdefault(state_topic, self.clock())
+        self.last_seen.setdefault(key, self.clock())
 
-    def data_seen(self, state_topic):
-        self.last_seen[state_topic] = self.clock()
+    @staticmethod
+    def _field(template):
+        """The field a value_template reads: value_json["<field>"], as
+        telegraf_mqtt_bridge writes it. None for another template."""
+        match = re.search(r'value_json\[("(?:[^"\\]|\\.)*")\]', template or "")
+        try:
+            return json.loads(match.group(1)) if match else None
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _key(state_topic, field):
+        return f"{state_topic}#{field}" if field is not None else state_topic
+
+    def data_seen(self, state_topic, fields=()):
+        """Data arrived on state_topic, with these fields."""
+        now = self.clock()
+        self.last_seen[state_topic] = now
+        for field in fields:
+            self.last_seen[self._key(state_topic, field)] = now
 
     def sweep(self):
         """Clear the configs of sensors without data for max_age. Returns their topics."""
@@ -296,8 +320,8 @@ class StaleSensorCleaner:
             # Nothing received from the broker yet: keep the saved times
             return []
         now = self.clock()
-        stale = [topic for topic, state_topic in self.configs.items()
-                 if now - self.last_seen.get(state_topic, now) > self.max_age]
+        stale = [topic for topic, key in self.configs.items()
+                 if now - self.last_seen.get(key, now) > self.max_age]
         for topic in stale:
             log.info(f"Removing sensor without data for {_duration(now - self.last_seen[self.configs[topic]])}: {topic}")
             self.transmit(topic, "", retain=True)

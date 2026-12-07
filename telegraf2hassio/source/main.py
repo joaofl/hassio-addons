@@ -2,6 +2,7 @@
 """Bridge Telegraf MQTT metrics to Home Assistant MQTT discovery sensors."""
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -83,7 +84,11 @@ def main():
     def transmit(topic, payload, retain=False):
         client.publish(topic, payload, retain=retain)
         if cleaner and topic.endswith("/data"):
-            cleaner.data_seen(topic)
+            try:
+                fields = list(json.loads(payload))
+            except (ValueError, TypeError):
+                fields = []
+            cleaner.data_seen(topic, fields)
 
     # Pass the data transmit callback and the list of values to calculate
     tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'], args['expire_after'])

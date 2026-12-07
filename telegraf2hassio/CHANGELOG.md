@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.1] Fix: `cleanup_after` missed sensors of a field that stopped
+
+- `cleanup_after` now tracks each field. The fields of a Telegraf measurement share
+  one MQTT topic, so a field that stopped (e.g. a `calc_rate` entry removed, or a
+  field Telegraf no longer sends) while the others went on was never removed.
+
 ## [0.2.0] Reliability, multiple hosts and text fields
 
 Fixes
