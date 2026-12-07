@@ -5,8 +5,7 @@ Apps (add-ons) for Home Assistant OS.
 | App | Description |
 | --- | --- |
 | [Telegraf2Hassio](telegraf2hassio) | Show the metrics Telegraf collects on your servers as Home Assistant sensors |
-| [Linux Router](linux-router) | Access point for your IoT devices, with configurable network interface, DHCP server and more |
-| [Hassio Hotspot](hassio-hotspot) | Access point for your IoT devices, with configurable network interface and DHCP server |
+| [Wi-Fi Router](wifi-router) | Wi-Fi access point for your IoT devices, with a page listing them and internet and LAN control per device |
 
 ## Installation
 
