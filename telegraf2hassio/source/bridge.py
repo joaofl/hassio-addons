@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 
@@ -46,6 +47,9 @@ def sensor_class(plugin, field):
         return {"unit_of_measurement": "°C", "device_class": "temperature", "state_class": "measurement"}
     if plugin == "net" and field in ("bytes_recv", "bytes_sent"):
         return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "total_increasing"}
+    if field.endswith("_bytes"):
+        # e.g. fields renamed with Telegraf's multifile input
+        return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "measurement"}
     if plugin in ("mem", "disk", "swap") and field in ("total", "used", "free", "available"):
         return {"unit_of_measurement": "B", "device_class": "data_size", "state_class": "measurement"}
     return {"state_class": "measurement"}
@@ -115,6 +119,11 @@ class telegraf_mqtt_bridge:
         """Publish again every discovery config, e.g. after Home Assistant restarted."""
         for topic, config in self.announced.values():
             self.transmit(topic, json.dumps(config), retain=True)
+
+    def forget(self, topic):
+        """Forget an announced config (removed by the cleaner), so that it is not
+        announced again unless its field reports again."""
+        self.announced = {uid: (t, c) for uid, (t, c) in self.announced.items() if t != topic}
 
     def _handle_metric(self, topic, metric):
         if not (isinstance(metric, dict)
@@ -226,3 +235,87 @@ class telegraf_mqtt_bridge:
         log.info(f"Added measurement UID: {cleanout_string(unique_id)}")
         self.transmit(topic, json.dumps(config), retain=True)
         return True
+
+
+def _duration(seconds):
+    if seconds < 120:
+        return f"{seconds:.0f} s"
+    if seconds < 2 * 3600:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+class StaleSensorCleaner:
+    """Removes the sensors of this add-on that stopped reporting.
+
+    Home Assistant keeps an MQTT sensor for as long as its retained discovery
+    config is on the broker, so sensors of removed Telegraf inputs or hosts stay
+    forever. This learns the add-on's configs from the broker, tracks when each
+    sensor (state topic) last got data, and clears the configs of sensors silent
+    for longer than max_age seconds. Home Assistant then deletes the entities,
+    and the device once it has none left.
+    """
+
+    def __init__(self, transmit, max_age, state_file=None, clock=time.time):
+        self.transmit = transmit
+        self.max_age = max_age
+        self.state_file = state_file
+        self.clock = clock
+        self.configs = {}    # discovery topic -> state topic, of this add-on's sensors
+        self.last_seen = {}  # state topic -> time of the last data
+        self._load()
+
+    def config_seen(self, topic, payload):
+        """A discovery config was published on the broker (retained ones arrive
+        when subscribing)."""
+        if not payload:
+            self.configs.pop(topic, None)
+            return
+        try:
+            state_topic = json.loads(payload).get("state_topic")
+        except (ValueError, AttributeError):
+            return
+        if not isinstance(state_topic, str) or not state_topic.startswith(f"{STATE_PREFIX}/"):
+            return  # another integration's sensor
+        self.configs[topic] = state_topic
+        # Sensors not seen before (e.g. when cleanup was just enabled) get the
+        # whole max_age from now, before they are removed.
+        self.last_seen.setdefault(state_topic, self.clock())
+
+    def data_seen(self, state_topic):
+        self.last_seen[state_topic] = self.clock()
+
+    def sweep(self):
+        """Clear the configs of sensors without data for max_age. Returns their topics."""
+        now = self.clock()
+        stale = [topic for topic, state_topic in self.configs.items()
+                 if now - self.last_seen.get(state_topic, now) > self.max_age]
+        for topic in stale:
+            log.info(f"Removing sensor without data for {_duration(now - self.last_seen[self.configs[topic]])}: {topic}")
+            self.transmit(topic, "", retain=True)
+            del self.configs[topic]
+        # Keep times only of sensors that still exist
+        live = set(self.configs.values())
+        self.last_seen = {st: t for st, t in self.last_seen.items() if st in live}
+        self.save()
+        return stale
+
+    def _load(self):
+        if not self.state_file or not os.path.exists(self.state_file):
+            return
+        try:
+            with open(self.state_file) as f:
+                self.last_seen = {k: float(v) for k, v in json.load(f)["last_seen"].items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            log.warning(f"Ignoring unreadable {self.state_file}: {err}")
+
+    def save(self):
+        if not self.state_file:
+            return
+        tmp = f"{self.state_file}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump({"last_seen": self.last_seen}, f)
+            os.replace(tmp, self.state_file)
+        except OSError as err:
+            log.warning(f"Cannot save {self.state_file}: {err}")

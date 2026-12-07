@@ -28,6 +28,7 @@ mqtt_user: telegraf          # leave out for the service's credentials, or no au
 mqtt_pass: secret
 calc_rate: myserver_net_enp2s0_12_bytes_recv,myserver_net_enp2s0_12_bytes_sent
 expire_after: 120            # seconds without data after which a sensor shows as unavailable
+cleanup_after: 168           # hours without data after which a sensor is removed from Home Assistant
 ```
 
 Telegraf must publish JSON (`data_format = "json"` in `[[outputs.mqtt]]`), see the
@@ -36,6 +37,12 @@ example configuration below.
 Each Telegraf host becomes a device in Home Assistant, with one sensor per field.
 Numeric sensors keep long-term statistics, and well known fields (percentages,
 bytes, uptime, temperatures) get a unit.
+
+Home Assistant keeps a discovered sensor until its discovery message is removed,
+so sensors of Telegraf inputs or hosts you removed would stay forever. With
+`cleanup_after`, the add-on removes sensors that got no data for that many hours
+(and their device, once empty). Sensors it finds when the option is first enabled
+get the full period from then on. When a removed sensor reports again, it comes back.
 
 The `calc_rate` is an optional argument, but it allows to add calculated rate measurements on top of the measurements already provided by Telegraf.
 For example, if you want know the data rate on a given ethernet port, then the `calc_rate` setting should look like below:

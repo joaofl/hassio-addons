@@ -5,11 +5,12 @@ import argparse
 import logging
 import os
 import signal
+import threading
 import uuid
 
 from paho.mqtt import client as mqtt_client
 
-from bridge import AVAILABILITY_TOPIC, HA_PREFIX, STATE_PREFIX, telegraf_mqtt_bridge
+from bridge import AVAILABILITY_TOPIC, HA_PREFIX, STATE_PREFIX, StaleSensorCleaner, telegraf_mqtt_bridge
 
 # Home Assistant publishes "online" here when it (re)starts
 HA_STATUS_TOPIC = "homeassistant/status"
@@ -41,6 +42,10 @@ def parse_args():
                           help="comma separated measurement UIDs to add a rate of change for")
     all_args.add_argument("--expire-after", type=int, default=int(env("EXPIRE_AFTER") or 0),
                           help="seconds without data after which sensors become unavailable, 0 to disable")
+    all_args.add_argument("--cleanup-after", type=float, default=float(env("CLEANUP_AFTER") or 0),
+                          help="hours without data after which sensors are removed from HA, 0 to disable")
+    all_args.add_argument("--state-file", default=env("STATE_FILE", "/data/telegraf2hassio.json" if os.path.isdir("/data") else None),
+                          help="file that keeps when sensors last reported, across restarts")
     all_args.add_argument("--log-level", default=env("LOG_LEVEL", "info"), choices=LOG_LEVELS)
     all_args.add_argument("--version", default=env("ADDON_VERSION", "dev"),
                           help="add-on version, shown as the device's software version")
@@ -72,11 +77,21 @@ def main():
     # Sensors become unavailable in HA when the add-on loses its connection
     client.will_set(AVAILABILITY_TOPIC, "offline", retain=True)
 
+    cleaner = None
+    if args['cleanup_after'] > 0:
+        cleaner = StaleSensorCleaner(lambda topic, payload, retain: client.publish(topic, payload, retain=retain),
+                                     args['cleanup_after'] * 3600, args['state_file'])
+        log.info(f"Removing sensors without data for {args['cleanup_after']:g} h")
+
     def transmit(topic, payload, retain=False):
         client.publish(topic, payload, retain=retain)
+        if cleaner and topic.endswith("/data"):
+            cleaner.data_seen(topic)
 
     # Pass the data transmit callback and the list of values to calculate
     tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'], args['expire_after'])
+    # Callbacks run in paho's thread, the cleanup in the main thread
+    lock = threading.Lock()
 
     def on_connect(client, userdata, flags, rc, properties=None):
         if rc != 0:
@@ -86,9 +101,14 @@ def main():
         client.publish(AVAILABILITY_TOPIC, "online", retain=True)
         # Subscribe on every connect: after a broker restart the new session
         # has no subscriptions.
-        client.subscribe([(args['topic'], 0), (HA_STATUS_TOPIC, 0)])
+        topics = [(args['topic'], 0), (HA_STATUS_TOPIC, 0)]
+        if cleaner:
+            # The retained discovery configs, to learn which sensors exist
+            topics.append((f"{HA_PREFIX}/+/+/config", 0))
+        client.subscribe(topics)
         # The broker may have lost the retained discovery configs too
-        tp.announce_all()
+        with lock:
+            tp.announce_all()
 
     def on_disconnect(client, userdata, *rest):
         # paho 1.x passes (rc), 2.x passes (flags, reason_code, properties)
@@ -98,38 +118,58 @@ def main():
 
     def on_message(client, userdata, msg):
         log.debug(f"Received on {msg.topic}: {msg.payload[:300]!r}")
+        try:
+            with lock:
+                handle_message(msg)
+        except Exception:
+            # Never let one message stop the loop
+            log.exception(f"Failed to handle message on {msg.topic}")
+
+    def handle_message(msg):
         if msg.topic == HA_STATUS_TOPIC:
             if msg.payload == b"online":
                 log.info("Home Assistant started, announcing the sensors again")
                 tp.announce_all()
             return
-        # Our own publishes, in case the Telegraf topic filter is broad (e.g. "#")
-        if msg.topic.startswith((f"{STATE_PREFIX}/", f"{HA_PREFIX}/")):
+        if msg.topic.startswith(f"{HA_PREFIX}/"):
+            if cleaner and msg.topic.endswith("/config"):
+                cleaner.config_seen(msg.topic, msg.payload)
             return
-        try:
-            tp.handle(msg.topic, msg.payload)
-        except Exception:
-            # Never let one message stop the loop
-            log.exception(f"Failed to handle message on {msg.topic}")
+        # Our own publishes, in case the Telegraf topic filter is broad (e.g. "#")
+        if msg.topic.startswith(f"{STATE_PREFIX}/"):
+            return
+        tp.handle(msg.topic, msg.payload)
 
     client.on_connect = on_connect
     client.on_disconnect = on_disconnect
     client.on_message = on_message
 
-    def stop(*_):
-        log.info("Stopping")
-        # A clean disconnect does not trigger the will, so say it ourselves
-        client.publish(AVAILABILITY_TOPIC, "offline", retain=True)
-        client.disconnect()
-
-    signal.signal(signal.SIGTERM, stop)
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
+    signal.signal(signal.SIGINT, lambda *_: stopping.set())
 
     client.reconnect_delay_set(min_delay=1, max_delay=60)
     # Keep retrying until the broker is up, e.g. while Home Assistant boots
     client.connect_async(args['broker_ip'], args['port'])
-
+    # Runs the network loop in a thread, retrying the first connection too
+    client.loop_start()
     log.info("Setup finished")
-    client.loop_forever(retry_first_connection=True)
+
+    # Look for stale sensors every 10 minutes (more often for short test values)
+    sweep_interval = min(600, max(5, args['cleanup_after'] * 3600 / 10))
+    while not stopping.wait(sweep_interval if cleaner else None):
+        with lock:
+            for topic in cleaner.sweep():
+                tp.forget(topic)
+
+    log.info("Stopping")
+    if cleaner:
+        with lock:
+            cleaner.save()
+    # A clean disconnect does not trigger the will, so say it ourselves
+    client.publish(AVAILABILITY_TOPIC, "offline", retain=True)
+    client.disconnect()
+    client.loop_stop()
 
 
 if __name__ == "__main__":

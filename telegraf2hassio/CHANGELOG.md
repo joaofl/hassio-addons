@@ -25,6 +25,8 @@ New
   unit and device class (%, B, B/s, s, °C).
 - Sensors show as unavailable while the add-on is stopped, and optionally after
   `expire_after` seconds without data.
+- New `cleanup_after` option: removes sensors (and empty devices) that got no data
+  for that many hours, e.g. after removing a Telegraf input or host.
 
 Changes to check when updating
 - Host networking was removed (together with the unused `/dev/mem`, config and share

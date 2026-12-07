@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "source"))
 
-from bridge import RateCalculator, sensor_class, telegraf_mqtt_bridge  # noqa: E402
+from bridge import RateCalculator, StaleSensorCleaner, sensor_class, telegraf_mqtt_bridge  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 
@@ -202,6 +202,67 @@ class TestRates(BridgeTest):
         self.assertEqual(r.rate(3000, 120), 200.0)
         self.assertEqual(r.rate(50, 130), 200.0)    # counter reset: no negative rate
         self.assertEqual(r.rate(1050, 140), 100.0)  # counts from the reset value
+
+
+
+class TestCleaner(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.cleared = []
+        self.cleaner = self.make_cleaner()
+
+    def make_cleaner(self, state_file=None):
+        return StaleSensorCleaner(lambda topic, payload, retain: self.cleared.append((topic, payload, retain)),
+                                  max_age=3600, state_file=state_file, clock=lambda: self.now)
+
+    def config(self, topic, state_topic):
+        self.cleaner.config_seen(topic, json.dumps({"state_topic": state_topic}).encode())
+
+    def test_removes_sensors_without_data(self):
+        self.config("homeassistant/sensor/srv/cpu_44_usage_idle/config", "telegraf2ha/srv/cpu_44/data")
+        self.config("homeassistant/sensor/srv/mem_69_used/config", "telegraf2ha/srv/mem_69/data")
+        self.now += 3000
+        self.cleaner.data_seen("telegraf2ha/srv/mem_69/data")
+        self.assertEqual(self.cleaner.sweep(), [])
+        self.now += 1000  # cpu silent for 4000 s, mem for 1000 s
+        self.assertEqual(self.cleaner.sweep(), ["homeassistant/sensor/srv/cpu_44_usage_idle/config"])
+        self.assertEqual(self.cleared, [("homeassistant/sensor/srv/cpu_44_usage_idle/config", "", True)])
+        self.assertEqual(self.cleaner.sweep(), [])  # only once
+
+    def test_ignores_other_integrations(self):
+        self.config("homeassistant/sensor/z2m/temp/config", "zigbee2mqtt/kitchen")
+        self.cleaner.config_seen("homeassistant/sensor/x/y/config", b"not json")
+        self.now += 10 ** 6
+        self.assertEqual(self.cleaner.sweep(), [])
+
+    def test_cleared_config_is_forgotten(self):
+        self.config("homeassistant/sensor/srv/a/config", "telegraf2ha/srv/a/data")
+        self.cleaner.config_seen("homeassistant/sensor/srv/a/config", b"")
+        self.now += 10 ** 6
+        self.assertEqual(self.cleaner.sweep(), [])
+
+    def test_last_seen_survives_restart(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            state_file = os.path.join(tmp, "state.json")
+            self.cleaner = self.make_cleaner(state_file)
+            self.config("homeassistant/sensor/srv/a/config", "telegraf2ha/srv/a/data")
+            self.cleaner.sweep()  # saves
+            self.now += 4000
+            restarted = self.make_cleaner(state_file)
+            restarted.config_seen("homeassistant/sensor/srv/a/config",
+                                  json.dumps({"state_topic": "telegraf2ha/srv/a/data"}))
+            self.assertEqual(restarted.sweep(), ["homeassistant/sensor/srv/a/config"])
+
+    def test_bridge_forgets_removed_sensor(self):
+        published = []
+        bridge = telegraf_mqtt_bridge(lambda t, p, retain=False: published.append(t))
+        bridge.handle("telegraf/srv/mem", json.dumps(metric("mem", {"used": 1})))
+        [topic] = [t for t in published if t.endswith("/config")]
+        bridge.forget(topic)
+        published.clear()
+        bridge.announce_all()
+        self.assertEqual(published, [])
 
 
 if __name__ == "__main__":
