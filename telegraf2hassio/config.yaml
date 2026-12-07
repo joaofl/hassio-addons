@@ -2,7 +2,7 @@
 name: Telegraf2Hassio
 version: 0.2.0
 slug: telegraf2hassio
-description: Turn telegraf metrics into hassio self-discovered sensors
+description: Show the metrics Telegraf collects on your servers as Home Assistant sensors
 arch:
 - aarch64
 - amd64

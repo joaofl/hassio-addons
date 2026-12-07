@@ -1,83 +1,169 @@
 # Telegraf2Hassio
 
-This addon will let you display Telegraf stats of a running instance directly on you Home Assistant dashboard, using self discoverable MQTT sensors.
+Show the metrics of your servers in Home Assistant: CPU, memory, disks, network,
+temperatures and anything else [Telegraf](https://www.influxdata.com/time-series-platform/telegraf/)
+can collect.
 
-Differently from most Telegraf integrations approaches out there, this addon does not need InfluxDB neither Grafana dashboards to display Telegraf's data.
-Instead, it translates Telegraf's native MQTT messages into Home Assistant self-discoverable ones, such that it can detect and present your data with ease.
+Telegraf on each server publishes its metrics to the MQTT broker of Home Assistant.
+This app (add-on) turns them into MQTT discovery sensors: each server becomes a device in
+Home Assistant, with one sensor per metric. No InfluxDB or Grafana needed.
+
+## How it works
+
+```text
+ server: Telegraf  --MQTT-->  broker  -->  Telegraf2Hassio  --MQTT discovery-->  Home Assistant
+          telegraf/<host>/<plugin>          telegraf2ha/...  homeassistant/sensor/...
+```
 
 ## Installation
 
-To use this repository with your own Home Assistant setup please follow [the official instructions](https://www.home-assistant.io/common-tasks/supervised/#installing-third-party-add-ons) on how to configure it.
+1. Add this repository to Home Assistant:
 
-Below the link to this addons source code @github [https://github.com/joaofl/hassio-addons](https://github.com/joaofl/hassio-addons)
+   [![Add repository](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjoaofl%2Fhassio-addons)
+
+   or add `https://github.com/joaofl/hassio-addons` by hand, under **Settings → Apps →
+   Install app → ⋮ → Repositories**
+   ([instructions](https://www.home-assistant.io/common-tasks/os/apps/#adding-an-app-repository)).
+2. If you have no MQTT broker yet, install the **Mosquitto broker** app and the MQTT integration.
+3. Install and start **Telegraf2Hassio**. With the Mosquitto broker app, it needs no MQTT settings.
+4. Set up Telegraf on your servers, as below.
+
+## Setting up Telegraf
+
+### 1. An MQTT login for Telegraf
+
+Give Telegraf its own login, rather than a Home Assistant user's password: under
+**Settings → Apps → Mosquitto broker → Configuration → Logins**, add
+
+```yaml
+- username: telegraf
+  password: <a long random password, e.g. from: openssl rand -hex 24>
+```
+
+then save and restart the Mosquitto broker app.
+
+### 2. Install Telegraf
+
+Install it from [InfluxData's package repositories](https://docs.influxdata.com/telegraf/v1/install/),
+so your package manager keeps it updated. Avoid installing a downloaded package directly:
+it is never updated.
+
+### 3. Configure it
+
+Start from the example [telegraf.conf](resources/telegraf.conf): it reports about 15
+metrics every 30 s. What the app needs from Telegraf:
+
+```toml
+[[outputs.mqtt]]
+  servers = ["tcp://homeassistant.local:1883"]
+  topic = "telegraf/{{ .Hostname }}/{{ .PluginName }}"   # under telegraf_topic
+  username = "telegraf"
+  password = "${MQTT_PASSWORD}"
+  data_format = "json"                                    # required
+```
+
+Keep the password out of the config: put `MQTT_PASSWORD=...` in `/etc/default/telegraf`
+(loaded by the telegraf service on Fedora, RHEL and Debian), readable by root only:
+
+```sh
+sudo install -m 600 /dev/null /etc/default/telegraf
+echo 'MQTT_PASSWORD=<the password of step 1>' | sudo tee /etc/default/telegraf >/dev/null
+```
+
+Check the config with `telegraf --config /etc/telegraf/telegraf.conf --test`, which
+prints the metrics without sending them, then start Telegraf:
+`sudo systemctl enable --now telegraf`.
+
+### Keep it small
+
+Every field Telegraf sends becomes an entity in Home Assistant, and every value a row
+in its database. A default Telegraf config sends hundreds of fields: send only what you
+look at, with `fieldinclude` and `tagpass` (see the example), and an interval of 30 s or
+more.
+
+On AMD GPUs, read the driver's sysfs files (see the example) rather than using
+`inputs.amd_rocm_smi`: it runs `rocm-smi` on every interval, which was seen leaving the
+GPU at 100% load.
 
 ## Configuration
 
-With the Mosquitto broker add-on (or another MQTT service known to Home Assistant),
-no MQTT settings are needed: the add-on uses that broker and its credentials.
+All options are optional except `telegraf_topic` and `log_level`.
 
-The available configuration options:
+| Option | Description |
+| --- | --- |
+| `telegraf_topic` | MQTT topic filter Telegraf publishes to. Default `telegraf/#`. |
+| `log_level` | `info` by default; `debug` logs every message received. |
+| `mqtt_broker`, `mqtt_port` | An external MQTT broker. Leave out to use Home Assistant's (e.g. the Mosquitto broker app). |
+| `mqtt_user`, `mqtt_pass` | Login for that broker. Leave out to use the credentials Home Assistant provides, or for a broker without authentication. |
+| `calc_rate` | Comma-separated sensor IDs to add a rate of change for, see below. |
+| `expire_after` | Seconds without data after which a sensor shows as unavailable, e.g. when its server is down. A few times the Telegraf interval works well. Off by default. |
+| `cleanup_after` | Hours without data after which a sensor is removed from Home Assistant, see below. Off by default; 168 (a week) is a good value. |
+
+### Sensor names
+
+Each Telegraf host becomes a device, and each field a sensor named after the plugin,
+the tags that tell its metrics apart (`device`, `interface`, `cpu`, `sensor`, ...) and
+the field, e.g.:
+
+| Telegraf metric | Entity |
+| --- | --- |
+| `cpu,cpu=cpu-total usage_active` | `sensor.myserver_cpu_cpu_total_usage_active` |
+| `disk,device=sda1 used_percent` | `sensor.myserver_disk_sda1_used_percent` |
+| `net,interface=eth0 bytes_recv` | `sensor.myserver_net_eth0_bytes_recv` |
+| `temp,sensor=coretemp_package_id_0 temp` | `sensor.myserver_temp_coretemp_package_id_0_temp` |
+
+Numeric sensors keep long-term statistics, and well known fields get a unit:
+percentages, bytes (and fields ending in `_bytes`), uptime and temperatures.
+Text fields, such as `os` from `inputs.system`, become text sensors.
+
+### Rates (`calc_rate`)
+
+Telegraf reports counters, such as the bytes received by a network interface. To also
+get their rate per second, list their sensor IDs in `calc_rate`:
 
 ```yaml
-telegraf_topic: telegraf/#   # MQTT topic(s) Telegraf publishes to
-log_level: info
-# Optional:
-mqtt_broker: 192.168.1.10    # an external broker; leave out to use Home Assistant's
-mqtt_port: 1883
-mqtt_user: telegraf          # leave out for the service's credentials, or no authentication
-mqtt_pass: secret
-calc_rate: myserver_net_enp2s0_12_bytes_recv,myserver_net_enp2s0_12_bytes_sent
-expire_after: 120            # seconds without data after which a sensor shows as unavailable
-cleanup_after: 168           # hours without data after which a sensor is removed from Home Assistant
+calc_rate: myserver_net_eth0_51_bytes_recv,myserver_net_eth0_51_bytes_sent
 ```
 
-Telegraf must publish JSON (`data_format = "json"` in `[[outputs.mqtt]]`), see the
-example configuration below.
+The ID has a 2-character suffix after the metric name (`51` above), which the app
+logs when a sensor is first seen: look for `Added measurement UID:` in its log. Each rate
+becomes another sensor, ending in `_dt`. A decrease is taken as a counter reset (e.g.
+after a reboot), and the previous rate is kept.
 
-Each Telegraf host becomes a device in Home Assistant, with one sensor per field.
-Numeric sensors keep long-term statistics, and well known fields (percentages,
-bytes, uptime, temperatures) get a unit.
+### Removing old sensors (`cleanup_after`)
 
-Home Assistant keeps a discovered sensor until its discovery message is removed,
-so sensors of Telegraf inputs or hosts you removed would stay forever. With
-`cleanup_after`, the add-on removes sensors that got no data for that many hours
-(and their device, once empty). Sensors it finds when the option is first enabled
-get the full period from then on. When a removed sensor reports again, it comes back.
+Home Assistant keeps a discovered sensor until its discovery message is removed, so
+sensors of Telegraf inputs, fields or servers you removed would stay forever. With
+`cleanup_after`, the app removes sensors that got no data for that many hours, and
+their device once it has none left. Sensors it finds when the option is first enabled
+get the full period from then on. A removed sensor comes back when it reports again,
+but Home Assistant forgets the name or area you gave it: do not set this shorter than
+your servers may be off.
 
-The `calc_rate` is an optional argument, but it allows to add calculated rate measurements on top of the measurements already provided by Telegraf.
-For example, if you want know the data rate on a given ethernet port, then the `calc_rate` setting should look like below:
+## Troubleshooting
 
-```yaml
-myserver_net_enp2s0_12_bytes_recv,myserver_net_enp2s0_12_bytes_sent
-```
-where `myserver` is the Telegraf client name, `net` is the sensor name, `enp2s0_12` is the device name, followed by its unique ID (`12`), and finally the measurement name `bytes_sent`.
-Having added the settings above to `calc_rate` (adapted to your setup names), another measurement will be announced via MQTT, with the same name ending with `_dt`, containing the calculated rate of change for that specific measurement, per second.
-Multiple rate measurements can be added comma separated.
-It is meant for counters, which only go up: a decrease is taken as a counter reset (e.g. after a reboot), and the previous rate is kept.
+- **Nothing shows up.** Check the app's log. With `log_level: debug` it logs every
+  message received; no messages means Telegraf does not reach the broker: check
+  Telegraf's log (`journalctl -u telegraf`) for `not Authorized` or connection errors,
+  and that its MQTT topic is under `telegraf_topic`.
+- **A sensor is `unknown` at first.** Home Assistant may miss the first value after a
+  sensor is discovered; it fills in at the next Telegraf interval. Some inputs, like
+  `cpu`, also only report from their second interval.
+- **Entity IDs repeat the host name** (`sensor.myserver_myserver_...`). They were
+  created by a version before 0.2.0; new sensors no longer do this, and Home Assistant
+  keeps existing entity IDs. Rename them in the entity settings if you like.
 
-If you are not sure about the names to expect, start the addon, and check the logs after the first batch of data is received. It will show the host name, as well as of all sensors and measurements discovered.
+## Example dashboard
+
+[example_dashboard.yaml](resources/example_dashboard.yaml) shows the metrics of the
+example Telegraf config with built-in cards. Replace `myserver` with your server's name.
+
+![Example dashboard (older version)](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/dashboard-example.png?raw=true)
 
 ## Development
 
-The parser has tests, which need only Python 3. From this folder:
+The bridge has tests, which need only Python 3. From this folder:
 
 ```sh
 python3 -m unittest discover tests
 ```
-
-## Example dashboard
-
-Below an example dashboard I brought up real quick. I really hope to see some much cooler ones once some dedicated people start to play around with it.
-
-![Example dashboard](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/dashboard-example.png?raw=true)
-
-Find also the source code to it here: [example_dashboard.yaml](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/example_dashboard.yaml)
-
-And the corresponding Telegraf config on my server side: [telegraf.conf](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/telegraf.conf)
-Keep the Telegraf config small: every field becomes an entity in Home Assistant, and
-every value a row in its database. The example reports about 20 fields every 30 s;
-`fieldinclude` and `tagpass` drop the rest. On AMD GPUs, read the driver's sysfs files
-(see the example) rather than using `inputs.amd_rocm_smi`, which runs `rocm-smi` on every
-interval and was seen leaving the GPU at 100% load.
-
-It is likely that other addons and sensors may work out of the box with this addon, but I cannot guarantee, since this is the only config I tested so far. If something goes wrong, feel free to make a PR and contribute to this addon :)
