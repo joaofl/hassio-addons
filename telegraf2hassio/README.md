@@ -74,6 +74,10 @@ Below an example dashboard I brought up real quick. I really hope to see some mu
 Find also the source code to it here: [example_dashboard.yaml](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/example_dashboard.yaml)
 
 And the corresponding Telegraf config on my server side: [telegraf.conf](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/telegraf.conf)
-Note that this is a reduced config file, only showing the uncommented lines of the original file by `cat /etc/telegraf/telegraf.conf | grep -v "#" | grep .`
+Keep the Telegraf config small: every field becomes an entity in Home Assistant, and
+every value a row in its database. The example reports about 20 fields every 30 s;
+`fieldinclude` and `tagpass` drop the rest. On AMD GPUs, read the driver's sysfs files
+(see the example) rather than using `inputs.amd_rocm_smi`, which runs `rocm-smi` on every
+interval and was seen leaving the GPU at 100% load.
 
 It is likely that other addons and sensors may work out of the box with this addon, but I cannot guarantee, since this is the only config I tested so far. If something goes wrong, feel free to make a PR and contribute to this addon :)
