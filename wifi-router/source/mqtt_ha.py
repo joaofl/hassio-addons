@@ -1,10 +1,12 @@
 """Home Assistant entities through MQTT discovery: the number of connected
 clients, whether the access point runs, and optionally a device tracker per client."""
 
+import http.client
 import json
 import logging
 import os
 import re
+import socket
 import urllib.request
 
 log = logging.getLogger(__name__)
@@ -13,17 +15,46 @@ PREFIX = "homeassistant"
 BASE = "wifi-router"
 
 
-def supervisor_mqtt():
-    """The MQTT broker Home Assistant uses (e.g. the Mosquitto broker app), or None."""
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout=10):
+        super().__init__("supervisor", timeout=timeout)
+        self.socket_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.socket_path)
+
+
+def supervisor_get(path):
+    """GET from the Supervisor API: over its socket, which identifies the app,
+    or over TCP with the token on Supervisors without one. Returns the JSON."""
+    socket_path = os.environ.get("SUPERVISOR_SOCKET")
+    if socket_path and os.path.exists(socket_path):
+        conn = _UnixHTTPConnection(socket_path)
+        try:
+            conn.request("GET", path)
+            response = conn.getresponse()
+            if response.status != 200:
+                raise OSError(f"Supervisor API {path}: HTTP {response.status}")
+            return json.load(response)
+        finally:
+            conn.close()
     token = os.environ.get("SUPERVISOR_TOKEN")
     if not token:
-        return None
-    request = urllib.request.Request("http://supervisor/services/mqtt",
+        raise OSError("no Supervisor API")
+    request = urllib.request.Request(f"http://supervisor{path}",
                                      headers={"Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.load(response)
+
+
+def supervisor_mqtt():
+    """The MQTT broker Home Assistant uses (e.g. the Mosquitto broker app), or None."""
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
-            data = json.load(response).get("data") or {}
-    except (OSError, ValueError):
+        data = supervisor_get("/services/mqtt").get("data") or {}
+    except (OSError, ValueError) as err:
+        log.debug(f"No MQTT service: {err}")
         return None
     return data if data.get("host") else None
 

@@ -1,5 +1,5 @@
-ARG BUILD_FROM
-FROM $BUILD_FROM
+# A multi-platform image: the Supervisor builds it for the host's architecture
+FROM ghcr.io/home-assistant/base:3.24
 
 # Passed by the Supervisor when it builds the add-on
 ARG BUILD_VERSION=dev

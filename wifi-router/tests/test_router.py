@@ -15,6 +15,7 @@ import config  # noqa: E402
 import dnsmasq  # noqa: E402
 import firewall  # noqa: E402
 import hostapd  # noqa: E402
+import mqtt_ha  # noqa: E402
 import netsetup  # noqa: E402
 import web  # noqa: E402
 from clients import ClientStore  # noqa: E402
@@ -399,6 +400,50 @@ class TestWeb(unittest.TestCase):
     def test_only_ingress(self):
         self.server.RequestHandlerClass.allowed_clients = ("172.30.32.2",)
         self.assertEqual(self.request("GET", "/api/state")[0], 403)
+
+
+class TestSupervisorApi(unittest.TestCase):
+    def test_socket_without_token(self):
+        import http.server
+        import socketserver
+        import threading
+        seen = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen["path"], seen["auth"] = self.path, self.headers.get("Authorization")
+                body = json.dumps({"data": {"host": "core-mosquitto", "port": 1883}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        class Server(socketserver.UnixStreamServer):
+            def get_request(self):
+                request, _ = super().get_request()
+                return request, ("supervisor", 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "supervisor.sock")
+            server = Server(path, Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                env = {"SUPERVISOR_SOCKET": path, "SUPERVISOR_TOKEN": "secret"}
+                with unittest.mock.patch.dict(os.environ, env):
+                    broker = mqtt_ha.supervisor_mqtt()
+            finally:
+                server.shutdown()
+                server.server_close()
+        self.assertEqual(broker["host"], "core-mosquitto")
+        # The socket identifies the app: no token, and no TCP
+        self.assertEqual(seen, {"path": "/services/mqtt", "auth": None})
+
+    def test_no_api(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(mqtt_ha.supervisor_mqtt())
 
 
 if __name__ == "__main__":

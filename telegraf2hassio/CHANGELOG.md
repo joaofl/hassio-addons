@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.2] Maintenance
+
+- Builds without `build.yaml`, which the Supervisor deprecated.
+
 ## [0.2.1] Fix: `cleanup_after` missed sensors of a field that stopped
 
 - `cleanup_after` now tracks each field. The fields of a Telegraf measurement share

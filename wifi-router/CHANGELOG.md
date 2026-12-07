@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.2] Maintenance
+
+- Calls the Supervisor API through its socket, which replaces calls over TCP
+  (Supervisor reported "called the Supervisor API over TCP" as a repair).
+- Builds without `build.yaml`, which the Supervisor deprecated.
+
 ## [1.0.1] The LAN can reach the devices
 
 - The LAN can always reach the Wi-Fi devices, e.g. to open a device's web page from
