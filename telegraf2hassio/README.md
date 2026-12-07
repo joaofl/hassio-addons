@@ -156,7 +156,12 @@ your servers may be off.
 ## Example dashboard
 
 [example_dashboard.yaml](resources/example_dashboard.yaml) shows the metrics of the
-example Telegraf config with built-in cards. Replace `myserver` with your server's name.
+example Telegraf config with built-in cards only: gauges, trend graphs and a week of
+history, in a sections view. Paste it in a new dashboard's raw configuration editor and
+replace `myserver` with your server's name; the file's header tells what else to adapt.
+
+Sensors show Telegraf's units (bytes, seconds); pick friendlier ones in each sensor's
+settings, e.g. Mbit/s for network rates, GiB for memory and d for the uptime.
 
 ![Example dashboard (older version)](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/dashboard-example.png?raw=true)
 

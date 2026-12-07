@@ -1,75 +1,230 @@
 # Example dashboard for the metrics of resources/telegraf.conf, built-in cards only.
-# Replace "myserver" with the name of your server (Telegraf's host name).
-# The network rates need calc_rate in the add-on, see the README.
+# Add it under Settings → Dashboards → Add dashboard → New dashboard from scratch,
+# then ⋮ → Edit dashboard → ⋮ → Raw configuration editor, and paste this in.
+#
+# - Replace "myserver" with your server's name (Telegraf's host name), "eth0" with
+#   its network interface and "sda1" with its disk.
+# - Download and Upload need calc_rate in the app, see the README.
+# - For friendlier units, open each sensor's settings (the ⚙ in its dialog) and pick
+#   a display unit, e.g. Mbit/s for the network rates, GiB for memory, TB for disks
+#   and d for the uptime.
 views:
-  - title: Server
-    path: server
-    icon: mdi:server
+views:
+- title: Server
+  path: server
+  icon: mdi:server
+  type: sections
+  max_columns: 4
+  badges:
+  - type: entity
+    entity: sensor.myserver_system_uptime
+    name: Uptime
+    show_name: true
+    icon: mdi:clock-outline
+  - type: entity
+    entity: sensor.myserver_system_load1
+    name: Load
+    show_name: true
+  - type: entity
+    entity: sensor.myserver_temp_coretemp_package_id_0_temp
+    name: CPU
+    show_name: true
+  - type: entity
+    entity: sensor.myserver_mem_available
+    name: RAM free
+    show_name: true
+  sections:
+  - type: grid
     cards:
-      - type: grid
-        columns: 4
-        square: false
-        cards:
-          - type: gauge
-            entity: sensor.myserver_cpu_cpu_total_usage_active
-            name: CPU
-            min: 0
-            max: 100
-            severity:
-              green: 0
-              yellow: 70
-              red: 90
-          - type: gauge
-            entity: sensor.myserver_mem_used_percent
-            name: RAM
-            min: 0
-            max: 100
-            severity:
-              green: 0
-              yellow: 70
-              red: 90
-          - type: gauge
-            entity: sensor.myserver_swap_used_percent
-            name: Swap
-            min: 0
-            max: 100
-            severity:
-              green: 0
-              yellow: 50
-              red: 80
-          - type: gauge
-            entity: sensor.myserver_disk_sda1_used_percent
-            name: Disk /
-            min: 0
-            max: 100
-            severity:
-              green: 0
-              yellow: 70
-              red: 90
-      - type: entities
-        title: System
-        entities:
-          - entity: sensor.myserver_system_uptime
-            name: Uptime
-          - entity: sensor.myserver_system_load1
-            name: Load (1 min)
-          - entity: sensor.myserver_mem_available
-            name: Memory available
-          - entity: sensor.myserver_disk_sda1_free
-            name: Disk / free
-      - type: history-graph
-        title: Temperature
+    - type: heading
+      heading: myserver
+      icon: mdi:server
+    - type: gauge
+      entity: sensor.myserver_cpu_cpu_total_usage_active
+      name: CPU
+      min: 0
+      max: 100
+      needle: true
+      severity:
+        green: 0
+        yellow: 70
+        red: 90
+      grid_options:
+        columns: 6
+    - type: gauge
+      entity: sensor.myserver_mem_used_percent
+      name: RAM
+      min: 0
+      max: 100
+      needle: true
+      severity:
+        green: 0
+        yellow: 70
+        red: 90
+      grid_options:
+        columns: 6
+    - type: gauge
+      entity: sensor.myserver_swap_used_percent
+      name: Swap
+      min: 0
+      max: 100
+      needle: true
+      severity:
+        green: 0
+        yellow: 50
+        red: 80
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.myserver_system_load1
+      name: Load
+      icon: mdi:speedometer
+      grid_options:
+        columns: 6
+      features:
+      - type: trend-graph
         hours_to_show: 24
-        entities:
-          - entity: sensor.myserver_temp_coretemp_package_id_0_temp
-            name: CPU
-          - entity: sensor.myserver_temp_nvme_composite_temp
-            name: NVMe
-      - type: history-graph
-        title: Network
+      features_position: bottom
+    - type: tile
+      entity: sensor.myserver_cpu_cpu_total_usage_iowait
+      name: I/O wait
+      icon: mdi:timer-sand
+      grid_options:
+        columns: 6
+      features:
+      - type: trend-graph
+        hours_to_show: 24
+      features_position: bottom
+    - type: tile
+      entity: sensor.myserver_mem_available
+      name: RAM free
+      icon: mdi:memory
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.myserver_system_uptime
+      name: Uptime
+      icon: mdi:clock-outline
+      grid_options:
+        columns: 6
+  - type: grid
+    cards:
+    - type: heading
+      heading: Storage
+      icon: mdi:harddisk
+    - type: gauge
+      entity: sensor.myserver_disk_sda1_used_percent
+      name: /
+      min: 0
+      max: 100
+      needle: true
+      severity:
+        green: 0
+        yellow: 80
+        red: 95
+      grid_options:
+        columns: 6
+    - type: entities
+      title: Free space
+      state_color: false
+      entities:
+      - entity: sensor.myserver_disk_sda1_free
+        name: /
+        icon: mdi:folder-outline
+  - type: grid
+    cards:
+    - type: heading
+      heading: Network
+      icon: mdi:lan
+    - type: tile
+      entity: sensor.myserver_net_eth0_bytes_recv_dt
+      name: Download
+      icon: mdi:download
+      grid_options:
+        columns: 6
+      features:
+      - type: trend-graph
         hours_to_show: 6
-        entities:
-          - entity: sensor.myserver_net_eth0_bytes_recv_dt
-            name: In
-          - entity: sensor.myserver_net_eth0_bytes_sent_dt
-            name: Out
+      features_position: bottom
+    - type: tile
+      entity: sensor.myserver_net_eth0_bytes_sent_dt
+      name: Upload
+      icon: mdi:upload
+      grid_options:
+        columns: 6
+      features:
+      - type: trend-graph
+        hours_to_show: 6
+      features_position: bottom
+    - type: history-graph
+      title: eth0
+      hours_to_show: 24
+      entities:
+      - entity: sensor.myserver_net_eth0_bytes_recv_dt
+        name: Download
+      - entity: sensor.myserver_net_eth0_bytes_sent_dt
+        name: Upload
+    - type: entities
+      title: Since boot
+      entities:
+      - entity: sensor.myserver_net_eth0_bytes_recv
+        name: Received
+        icon: mdi:download
+      - entity: sensor.myserver_net_eth0_bytes_sent
+        name: Sent
+        icon: mdi:upload
+  - type: grid
+    cards:
+    - type: heading
+      heading: Temperatures
+      icon: mdi:thermometer
+    - type: tile
+      entity: sensor.myserver_temp_coretemp_package_id_0_temp
+      name: CPU
+      icon: mdi:cpu-64-bit
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.myserver_temp_nvme_composite_temp
+      name: NVMe
+      icon: mdi:harddisk
+      grid_options:
+        columns: 6
+    - type: history-graph
+      title: Last 24 hours
+      hours_to_show: 24
+      entities:
+      - entity: sensor.myserver_temp_coretemp_package_id_0_temp
+        name: CPU
+      - entity: sensor.myserver_temp_nvme_composite_temp
+        name: NVMe
+  - type: grid
+    cards:
+    - type: heading
+      heading: This week
+      icon: mdi:chart-line
+    - type: statistics-graph
+      title: Hourly average
+      days_to_show: 7
+      period: hour
+      stat_types:
+      - mean
+      chart_type: line
+      hide_legend: false
+      entities:
+      - entity: sensor.myserver_cpu_cpu_total_usage_active
+        name: CPU
+      - entity: sensor.myserver_mem_used_percent
+        name: RAM
+    - type: statistics-graph
+      title: Daily maximum temperature
+      days_to_show: 7
+      period: day
+      stat_types:
+      - max
+      chart_type: bar
+      entities:
+      - entity: sensor.myserver_temp_coretemp_package_id_0_temp
+        name: CPU
+      - entity: sensor.myserver_temp_nvme_composite_temp
+        name: NVMe
