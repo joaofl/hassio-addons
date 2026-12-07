@@ -53,12 +53,8 @@ def parse_args():
 
 
 def make_client():
-    client_id = f"telegraf2hassio-{uuid.uuid4().hex[:8]}"
-    # paho-mqtt 2.x needs the callback API version as first argument, 1.x does
-    # not know it. The callbacks below accept both signatures.
-    if hasattr(mqtt_client, "CallbackAPIVersion"):
-        return mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2, client_id=client_id)
-    return mqtt_client.Client(client_id=client_id)
+    return mqtt_client.Client(mqtt_client.CallbackAPIVersion.VERSION2,
+                              client_id=f"telegraf2hassio-{uuid.uuid4().hex[:8]}")
 
 
 def main():
@@ -93,9 +89,9 @@ def main():
     # Callbacks run in paho's thread, the cleanup in the main thread
     lock = threading.Lock()
 
-    def on_connect(client, userdata, flags, rc, properties=None):
-        if rc != 0:
-            log.error(f"MQTT broker refused the connection: {rc}")
+    def on_connect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.error(f"MQTT broker refused the connection: {reason_code}")
             return
         log.info("Connected to MQTT Broker!")
         client.publish(AVAILABILITY_TOPIC, "online", retain=True)
@@ -110,11 +106,9 @@ def main():
         with lock:
             tp.announce_all()
 
-    def on_disconnect(client, userdata, *rest):
-        # paho 1.x passes (rc), 2.x passes (flags, reason_code, properties)
-        rc = rest[0] if len(rest) == 1 else rest[1]
-        if rc != 0:
-            log.warning(f"Disconnected from MQTT broker ({rc}), reconnecting")
+    def on_disconnect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            log.warning(f"Disconnected from MQTT broker ({reason_code}), reconnecting")
 
     def on_message(client, userdata, msg):
         log.debug(f"Received on {msg.topic}: {msg.payload[:300]!r}")

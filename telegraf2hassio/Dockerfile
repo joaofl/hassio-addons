@@ -9,8 +9,14 @@ LABEL maintainer="João Loureiro <joaofl@gmail.com>"
 ENV LANG=C.UTF-8 \
     ADDON_VERSION=${BUILD_VERSION}
 
-# Install requirements for add-on (bash and bashio come with the base image)
-RUN apk add --no-cache python3 py3-paho-mqtt
+# Python from Alpine, paho-mqtt from PyPI (Alpine still ships 1.6). The venv
+# keeps only the requirements: pip is removed once they are installed.
+COPY requirements.txt /tmp/
+RUN apk add --no-cache python3 \
+    && python3 -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check -r /tmp/requirements.txt \
+    && /opt/venv/bin/pip uninstall -y -q pip \
+    && rm /tmp/requirements.txt
 
 COPY source/ /opt/telegraf2hassio/
 COPY run.sh /

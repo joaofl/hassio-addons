@@ -4,11 +4,8 @@ version: 0.2.0
 slug: telegraf2hassio
 description: Turn telegraf metrics into hassio self-discovered sensors
 arch:
-- armhf
-- armv7
 - aarch64
 - amd64
-- i386
 url: https://github.com/joaofl/hassio-addons/tree/master/telegraf2hassio
 startup: application
 services:

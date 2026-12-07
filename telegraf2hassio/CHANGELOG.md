@@ -28,6 +28,12 @@ New
 - New `cleanup_after` option: removes sensors (and empty devices) that got no data
   for that many hours, e.g. after removing a Telegraf input or host.
 
+Dependencies
+- paho-mqtt 2.2.0 from PyPI, replacing Alpine's 1.6.1. Base image pinned to Alpine 3.24
+  instead of `latest`.
+- Dropped the armhf, armv7 and i386 architectures, which Home Assistant no longer
+  supports (their base images stopped at Alpine 3.22).
+
 Changes to check when updating
 - Host networking was removed (together with the unused `/dev/mem`, config and share
   access). A broker set to `localhost` is replaced by Home Assistant's MQTT service;

@@ -63,4 +63,4 @@ export TELEGRAF_TOPIC="$(bashio::config 'telegraf_topic')"
 export LOG_LEVEL="$(bashio::config 'log_level')"
 
 # exec, so that the script receives SIGTERM when the add-on is stopped
-exec python3 /opt/telegraf2hassio/main.py
+exec /opt/venv/bin/python3 /opt/telegraf2hassio/main.py
