@@ -138,9 +138,18 @@ class TestFirewall(unittest.TestCase):
         rules = firewall.forward_rules(cfg(), "end0", {})
         self.assertEqual(rules[0][:4], ["-i", "end0", "-o", "wlan0"])
         self.assertIn("RELATED,ESTABLISHED", rules[0])
-        # The LAN can't reach the clients, the clients can't reach the LAN or the internet
-        self.assertEqual(rules[1][-1], "DROP")
-        self.assertTrue(all("REJECT" in r for r in rules[2:]))
+        # Their replies to the LAN, which they can't reach on their own
+        self.assertEqual(rules[1][:4], ["-i", "wlan0", "-o", "end0"])
+        self.assertIn("RELATED,ESTABLISHED", rules[1])
+        # The LAN can reach the clients, but not the internet
+        inbound = [r for r in rules[2:] if r[:4] == ["-i", "end0", "-o", "wlan0"]]
+        self.assertEqual([r[5] for r in inbound[:-1]], list(firewall.PRIVATE_NETWORKS))
+        self.assertTrue(all(r[-1] == "ACCEPT" for r in inbound[:-1]))
+        self.assertEqual(inbound[-1], ["-i", "end0", "-o", "wlan0", "-j", "DROP"])
+        # The clients can't reach the LAN or the internet
+        outbound = rules[2 + len(inbound):]
+        self.assertTrue(outbound and all(r[:4] == ["-i", "wlan0", "-o", "end0"] and "REJECT" in r
+                                         for r in outbound))
         self.assertEqual(rules[-1][:4], ["-i", "wlan0", "-o", "end0"])
         # Only traffic to the upstream is filtered: the host and Docker's networks are left alone
         self.assertTrue(all("end0" in r for r in rules))
@@ -160,7 +169,7 @@ class TestFirewall(unittest.TestCase):
 
     def test_lan(self):
         rules = firewall.forward_rules(cfg(client_lan=True), "end0", {})
-        self.assertEqual(rules[1][-1], "ACCEPT")
+        self.assertIn(["-i", "end0", "-o", "wlan0", "-s", "10.0.0.0/8", "-j", "ACCEPT"], rules)
         self.assertTrue(all(r[-1] == "ACCEPT" for r in rules if "-d" in r))
 
     def test_apply_and_remove(self):

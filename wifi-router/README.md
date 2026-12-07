@@ -16,7 +16,8 @@ longer has: see [moving from them](#moving-from-hassio-hotspot-or-linux-router).
 - **Two modes**: _router_, where the devices get a network of their own behind
   Home Assistant, and _bridge_, where they join your LAN, with no double NAT.
 - **Internet and LAN access**, off by default: IoT devices can't phone home.
-  Allow or block it for all devices, and override it per device.
+  Allow or block it for all devices, and override internet access per device.
+  Your LAN can always reach the devices, e.g. to open their web page.
 - Home Assistant and its apps (the MQTT broker, ESPHome...) are always reachable
   from the Wi-Fi devices, whatever the settings.
 - **A page listing the devices**: connected and known ones, their address,
@@ -58,8 +59,10 @@ The network must differ from your LAN's, e.g. `192.168.50.1` when your LAN is
 `192.168.1.x`: the app refuses to start on a network that overlaps one of Home
 Assistant's.
 
-For the LAN to reach the devices (with `client_lan` on), add a route to their
-network, through Home Assistant's LAN address, on your router.
+Your LAN can reach the devices, e.g. to open a device's web page from your
+computer, once your router knows where their network is: add a static route on
+your router to the devices' network (e.g. `192.168.50.0/24`) through Home
+Assistant's LAN address (e.g. `192.168.1.10`).
 
 ### Bridge
 
@@ -95,7 +98,7 @@ consequences:
 | Setting | What it does |
 | --- | --- |
 | `client_internet` | The devices may reach the internet. Each device can be allowed or blocked on the page. |
-| `client_lan` | The devices and the LAN may reach each other. |
+| `client_lan` | The devices may reach the LAN. The LAN can always reach the devices. |
 | `client_isolation` | The devices can't reach each other on the Wi-Fi. |
 | Block (on the page) | The device is disconnected, and can't connect again until unblocked. |
 
@@ -155,6 +158,8 @@ themselves. Once they have, reserve the addresses your static leases gave.
   adapter, usually another access point app. Stop it, and restart this one.
 - **The devices can't reach the internet**: turn on `client_internet`, or allow
   it for the device on the page.
+- **A device's web page doesn't open from the LAN**: in router mode, add the
+  route to the devices' network on your router (see [Router](#router-default)).
 - **No signal strength**: some adapters, like the onboard Wi-Fi of Raspberry Pis,
   don't measure it in access point mode.
 - **Devices drop or fail to connect**: the onboard Wi-Fi of Raspberry Pis handles

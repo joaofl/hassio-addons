@@ -5,7 +5,8 @@ POSTROUTING, so that Docker's rules (FORWARD's policy is DROP on Home Assistant
 OS) don't get in the way, and so that removing them leaves the host as it was.
 
 Only traffic between the Wi-Fi and the upstream interface (LAN and internet)
-is filtered. The clients can always reach Home Assistant itself and its apps,
+is filtered. The LAN may reach the clients; the clients may reach the LAN and
+the internet only as configured. The clients can always reach Home Assistant itself and its apps,
 e.g. the MQTT broker: that traffic goes to the host (INPUT) or to the Docker
 networks, which these chains leave alone.
 """
@@ -30,13 +31,17 @@ def forward_rules(cfg, upstream, internet_overrides):
     ap = cfg.interface
     reject = ["-j", "REJECT", "--reject-with", "icmp-port-unreachable"]
     rules = [
-        # Replies to the clients
+        # Replies, both ways: to the clients, and from them to the LAN
         ["-i", upstream, "-o", ap, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
-        # The LAN reaching the clients (in router mode, this needs a route to
-        # their network on the LAN's router)
-        ["-i", upstream, "-o", ap] + (["-j", "ACCEPT"] if cfg.client_lan else ["-j", "DROP"]),
+        ["-i", ap, "-o", upstream, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
     ]
-    # The LAN
+    # The LAN may always reach the clients, e.g. to open a device's web page:
+    # client_lan is about the clients reaching the LAN. In router mode, this
+    # needs a route to their network on the LAN's router.
+    for net in PRIVATE_NETWORKS:
+        rules.append(["-i", upstream, "-o", ap, "-s", net, "-j", "ACCEPT"])
+    rules.append(["-i", upstream, "-o", ap, "-j", "DROP"])
+    # The clients reaching the LAN
     for net in PRIVATE_NETWORKS:
         rules.append(["-i", ap, "-o", upstream, "-d", net] + (["-j", "ACCEPT"] if cfg.client_lan else reject))
     # The internet: per client, then the default

@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1] The LAN can reach the devices
+
+- The LAN can always reach the Wi-Fi devices, e.g. to open a device's web page from
+  a computer. `client_lan` now only decides whether the devices may reach the LAN.
+  In router mode, this needs a route to the devices' network on the LAN's router.
+- Only connections from private (LAN) addresses get to the devices.
+
 ## [1.0.0] First release
 
 Replaces the Hassio Hotspot and Linux Router apps, with an engine of its own

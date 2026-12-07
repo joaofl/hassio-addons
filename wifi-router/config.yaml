@@ -1,6 +1,6 @@
 ---
 name: Wi-Fi Router
-version: 1.0.0
+version: 1.0.1
 slug: wifi-router
 description: >-
   Wi-Fi access point for your IoT devices, with DHCP, internet and LAN control per

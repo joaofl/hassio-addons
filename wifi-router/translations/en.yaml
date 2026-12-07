@@ -68,8 +68,9 @@ configuration:
   client_lan:
     name: LAN access
     description: >-
-      Let devices reach your LAN (other computers, printers...), and the LAN reach them.
-      Home Assistant itself and its apps are always reachable.
+      Let devices reach your LAN (other computers, printers...). The LAN can always
+      reach the devices, e.g. to open their web page. Home Assistant itself and its
+      apps are always reachable.
   client_isolation:
     name: Client isolation
     description: Keep the devices on the Wi-Fi from reaching each other.
