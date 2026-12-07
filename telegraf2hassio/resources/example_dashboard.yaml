@@ -81,20 +81,12 @@ views:
       icon: mdi:speedometer
       grid_options:
         columns: 6
-      features:
-      - type: trend-graph
-        hours_to_show: 24
-      features_position: bottom
     - type: tile
       entity: sensor.myserver_cpu_cpu_total_usage_iowait
       name: I/O wait
       icon: mdi:timer-sand
       grid_options:
         columns: 6
-      features:
-      - type: trend-graph
-        hours_to_show: 24
-      features_position: bottom
     - type: tile
       entity: sensor.myserver_mem_available
       name: RAM free
@@ -107,6 +99,76 @@ views:
       icon: mdi:clock-outline
       grid_options:
         columns: 6
+  - type: grid
+    column_span: 2
+    cards:
+    - type: heading
+      heading: History
+      icon: mdi:chart-line
+    - type: history-graph
+      title: CPU
+      hours_to_show: 72
+      grid_options:
+        columns: 12
+      entities:
+      - entity: sensor.myserver_cpu_cpu_total_usage_active
+        name: CPU
+      - entity: sensor.myserver_cpu_cpu_total_usage_iowait
+        name: I/O wait
+    - type: history-graph
+      title: Memory
+      hours_to_show: 72
+      grid_options:
+        columns: 12
+      entities:
+      - entity: sensor.myserver_mem_used_percent
+        name: RAM
+      - entity: sensor.myserver_swap_used_percent
+        name: Swap
+    - type: history-graph
+      title: Load
+      hours_to_show: 72
+      grid_options:
+        columns: 12
+      entities:
+      - entity: sensor.myserver_system_load1
+        name: 1 min
+      - entity: sensor.myserver_system_load5
+        name: 5 min
+      - entity: sensor.myserver_system_load15
+        name: 15 min
+    - type: statistics-graph
+      title: Last 7 days, hourly average
+      grid_options:
+        columns: 12
+      days_to_show: 7
+      period: hour
+      stat_types:
+      - mean
+      chart_type: line
+      entities:
+      - entity: sensor.myserver_cpu_cpu_total_usage_active
+        name: CPU
+      - entity: sensor.myserver_mem_used_percent
+        name: RAM
+      - entity: sensor.myserver_cpu_cpu_total_usage_iowait
+        name: I/O wait
+    - type: statistics-graph
+      title: Last 30 days, daily average
+      grid_options:
+        columns: 12
+      days_to_show: 30
+      period: day
+      stat_types:
+      - mean
+      chart_type: line
+      entities:
+      - entity: sensor.myserver_cpu_cpu_total_usage_active
+        name: CPU
+      - entity: sensor.myserver_mem_used_percent
+        name: RAM
+      - entity: sensor.myserver_cpu_cpu_total_usage_iowait
+        name: I/O wait
   - type: grid
     cards:
     - type: heading
@@ -126,7 +188,6 @@ views:
         columns: 6
     - type: entities
       title: Free space
-      state_color: false
       entities:
       - entity: sensor.myserver_disk_sda1_free
         name: /
@@ -136,29 +197,11 @@ views:
     - type: heading
       heading: Network
       icon: mdi:lan
-    - type: tile
-      entity: sensor.myserver_net_eth0_bytes_recv_dt
-      name: Download
-      icon: mdi:download
-      grid_options:
-        columns: 6
-      features:
-      - type: trend-graph
-        hours_to_show: 6
-      features_position: bottom
-    - type: tile
-      entity: sensor.myserver_net_eth0_bytes_sent_dt
-      name: Upload
-      icon: mdi:upload
-      grid_options:
-        columns: 6
-      features:
-      - type: trend-graph
-        hours_to_show: 6
-      features_position: bottom
     - type: history-graph
       title: eth0
       hours_to_show: 24
+      grid_options:
+        columns: 12
       entities:
       - entity: sensor.myserver_net_eth0_bytes_recv_dt
         name: Download
@@ -191,38 +234,10 @@ views:
       grid_options:
         columns: 6
     - type: history-graph
-      title: Last 24 hours
-      hours_to_show: 24
-      entities:
-      - entity: sensor.myserver_temp_coretemp_package_id_0_temp
-        name: CPU
-      - entity: sensor.myserver_temp_nvme_composite_temp
-        name: NVMe
-  - type: grid
-    cards:
-    - type: heading
-      heading: This week
-      icon: mdi:chart-line
-    - type: statistics-graph
-      title: Hourly average
-      days_to_show: 7
-      period: hour
-      stat_types:
-      - mean
-      chart_type: line
-      hide_legend: false
-      entities:
-      - entity: sensor.myserver_cpu_cpu_total_usage_active
-        name: CPU
-      - entity: sensor.myserver_mem_used_percent
-        name: RAM
-    - type: statistics-graph
-      title: Daily maximum temperature
-      days_to_show: 7
-      period: day
-      stat_types:
-      - max
-      chart_type: bar
+      title: Temperatures
+      hours_to_show: 72
+      grid_options:
+        columns: 12
       entities:
       - entity: sensor.myserver_temp_coretemp_package_id_0_temp
         name: CPU

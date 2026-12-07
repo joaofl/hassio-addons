@@ -156,9 +156,11 @@ your servers may be off.
 ## Example dashboard
 
 [example_dashboard.yaml](resources/example_dashboard.yaml) shows the metrics of the
-example Telegraf config with built-in cards only: gauges, trend graphs and a week of
-history, in a sections view. Paste it in a new dashboard's raw configuration editor and
-replace `myserver` with your server's name; the file's header tells what else to adapt.
+example Telegraf config with built-in cards only: gauges, 3 days of CPU, memory and load,
+and 7 and 30 days of averages, in a sections view. Paste it in a new dashboard's raw
+configuration editor and replace `myserver` with your server's name; the file's header
+tells what else to adapt. The graphs also look good with
+[mini-graph-card](https://github.com/kalkih/mini-graph-card) from HACS.
 
 Sensors show Telegraf's units (bytes, seconds); pick friendlier ones in each sensor's
 settings, e.g. Mbit/s for network rates, GiB for memory and d for the uptime.
