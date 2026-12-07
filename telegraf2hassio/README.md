@@ -50,7 +50,7 @@ it is never updated.
 
 ### 3. Configure it
 
-Start from the example [telegraf.conf](resources/telegraf.conf): it reports about 15
+Start from the example [telegraf.conf](resources/telegraf.conf): it reports about 17
 metrics every 30 s. What the app needs from Telegraf:
 
 ```toml
@@ -122,7 +122,7 @@ Telegraf reports counters, such as the bytes received by a network interface. To
 get their rate per second, list their sensor IDs in `calc_rate`:
 
 ```yaml
-calc_rate: myserver_net_eth0_51_bytes_recv,myserver_net_eth0_51_bytes_sent
+calc_rate: myserver_net_eth0_51_bytes_recv,myserver_net_eth0_51_bytes_sent,myserver_diskio_sda_60_read_bytes,myserver_diskio_sda_60_write_bytes
 ```
 
 The ID has a 2-character suffix after the metric name (`51` above), which the app
@@ -156,14 +156,15 @@ your servers may be off.
 ## Example dashboard
 
 [example_dashboard.yaml](resources/example_dashboard.yaml) shows the metrics of the
-example Telegraf config with built-in cards only: gauges, 3 days of CPU, memory and load,
-and 7 and 30 days of averages, in a sections view. Paste it in a new dashboard's raw
-configuration editor and replace `myserver` with your server's name; the file's header
-tells what else to adapt. The graphs also look good with
+example Telegraf config with built-in cards only: gauges, graphs of CPU, memory, load and
+disk I/O, and 7 and 30 days of averages, in a sections view. Paste it in a new
+dashboard's raw configuration editor and replace `myserver` with your server's name; the
+file's header tells what else to adapt. The graphs also look good with
 [mini-graph-card](https://github.com/kalkih/mini-graph-card) from HACS.
 
 Sensors show Telegraf's units (bytes, seconds); pick friendlier ones in each sensor's
-settings, e.g. Mbit/s for network rates, GiB for memory and d for the uptime.
+settings, e.g. Mbit/s for network rates, MB/s for disk rates, GiB for memory and d for
+the uptime.
 
 ![Example dashboard (older version)](https://github.com/joaofl/hassio-addons/blob/master/telegraf2hassio/resources/dashboard-example.png?raw=true)
 
