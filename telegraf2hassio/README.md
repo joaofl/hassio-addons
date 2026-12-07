@@ -13,31 +13,50 @@ Below the link to this addons source code @github [https://github.com/joaofl/has
 
 ## Configuration
 
-The available configuration options are as bellow. Make sure to edit
-according to your setup:
+With the Mosquitto broker add-on (or another MQTT service known to Home Assistant),
+no MQTT settings are needed: the add-on uses that broker and its credentials.
+
+The available configuration options:
 
 ```yaml
-options:
-  mqtt_broker: localhost
-  mqtt_port: 1883
-  mqtt_user: mqtt_user_here
-  mqtt_pass: mqtt_pass_here
-  telegraf_topic: telegraf/#
-  calc_rate: host_sensor_measurement_1,host_sensor_measurement_2
-  log_level: info
+telegraf_topic: telegraf/#   # MQTT topic(s) Telegraf publishes to
+log_level: info
+# Optional:
+mqtt_broker: 192.168.1.10    # an external broker; leave out to use Home Assistant's
+mqtt_port: 1883
+mqtt_user: telegraf          # leave out for the service's credentials, or no authentication
+mqtt_pass: secret
+calc_rate: myserver_net_enp2s0_12_bytes_recv,myserver_net_enp2s0_12_bytes_sent
+expire_after: 120            # seconds without data after which a sensor shows as unavailable
 ```
+
+Telegraf must publish JSON (`data_format = "json"` in `[[outputs.mqtt]]`), see the
+example configuration below.
+
+Each Telegraf host becomes a device in Home Assistant, with one sensor per field.
+Numeric sensors keep long-term statistics, and well known fields (percentages,
+bytes, uptime, temperatures) get a unit.
 
 The `calc_rate` is an optional argument, but it allows to add calculated rate measurements on top of the measurements already provided by Telegraf.
 For example, if you want know the data rate on a given ethernet port, then the `calc_rate` setting should look like below:
 
 ```yaml
-myserver_net_enp2s0_12_bytes_recv,nuvem_net_enp2s0_12_bytes_sent
+myserver_net_enp2s0_12_bytes_recv,myserver_net_enp2s0_12_bytes_sent
 ```
 where `myserver` is the Telegraf client name, `net` is the sensor name, `enp2s0_12` is the device name, followed by its unique ID (`12`), and finally the measurement name `bytes_sent`.
-Having added the settings above to `calc_rate` (adapted to your setup names), another measurement will be announced via MQTT, with the same name ending with `_dt`, containing the calculated rate of change for that specific measurement.
+Having added the settings above to `calc_rate` (adapted to your setup names), another measurement will be announced via MQTT, with the same name ending with `_dt`, containing the calculated rate of change for that specific measurement, per second.
 Multiple rate measurements can be added comma separated.
+It is meant for counters, which only go up: a decrease is taken as a counter reset (e.g. after a reboot), and the previous rate is kept.
 
 If you are not sure about the names to expect, start the addon, and check the logs after the first batch of data is received. It will show the host name, as well as of all sensors and measurements discovered.
+
+## Development
+
+The parser has tests, which need only Python 3. From this folder:
+
+```sh
+python3 -m unittest discover tests
+```
 
 ## Example dashboard
 

@@ -1,10 +1,41 @@
 # Changelog
 
-## [0.1.6] Bug fixing
-- Support text (string) fields, e.g. `os` from `inputs.system`. They are now announced
-  as text sensors instead of failing on the `round(2)` template.
+## [0.2.0] Reliability, multiple hosts and text fields
 
-(Thanks to @plord12 for reporting the bug)
+Fixes
+- Support text (string) fields, e.g. `os` from `inputs.system`. They are now announced
+  as text sensors instead of failing on the `round(2)` template (#43).
+- A message that is not a Telegraf metric no longer stops the add-on. Telegraf's
+  batched JSON format is supported too (#25).
+- Each Telegraf host gets its own device. Before, all hosts were merged into one
+  device, renamed after the last host that announced (#37).
+- Keep receiving data after the MQTT broker restarts, and wait for the broker when
+  it is not up yet at boot.
+- Announce the sensors again when Home Assistant restarts.
+- Host names with dots (e.g. `nas.lan`) and field names with `-` or `.` work.
+- `calc_rate`: no crash on duplicate timestamps, no negative spikes after a counter
+  reset, and correct rates for counters starting at 0.
+- The `log_level` option now has an effect.
+- Works with paho-mqtt 2.x.
+
+New
+- Uses Home Assistant's MQTT service (e.g. the Mosquitto broker add-on) when no
+  broker is configured, so no MQTT settings are needed in the common setup.
+- Numeric sensors get a state class (long-term statistics), and well known fields a
+  unit and device class (%, B, B/s, s, °C).
+- Sensors show as unavailable while the add-on is stopped, and optionally after
+  `expire_after` seconds without data.
+
+Changes to check when updating
+- Host networking was removed (together with the unused `/dev/mem`, config and share
+  access). A broker set to `localhost` is replaced by Home Assistant's MQTT service;
+  a broker running on the host itself, outside of an add-on, must now be set by IP.
+- Metrics that differ only by the `cpu`, `chip`, `sensor`, `name` or `container_name`
+  tag (per-CPU usage, sensor chips, diskio disks, ...) are now separate sensors. Those
+  sensors get new entities; the old, merged ones can be deleted.
+- Entity names no longer repeat the host name. Existing entity IDs are not changed.
+
+(Thanks to @plord12, @nicoolaro and @ironboy1 for reporting bugs)
 
 ## [0.1.4] Bug fixing
 - Fix issue with wildcard characters in sensor names.
