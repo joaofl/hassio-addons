@@ -95,7 +95,7 @@ class telegraf_mqtt_bridge:
         # value arrives, e.g. because its host is down. 0 disables it.
         self.expire_after = expire_after
         # calc_rate is a comma separated list of measurement UIDs
-        self.rates = {uid: RateCalculator() for uid in calc_rate.split(",") if uid}
+        self.rates = {uid.strip(): RateCalculator() for uid in calc_rate.split(",") if uid.strip()}
         # unique_id -> (discovery topic, discovery payload)
         self.announced = {}
 
@@ -144,7 +144,7 @@ class telegraf_mqtt_bridge:
         host = metric["tags"].get("host")
         if not host:
             levels = topic.split("/")
-            host = levels[-2] if len(levels) >= 3 else "telegraf"
+            host = (levels[-2] if len(levels) >= 3 else "") or "telegraf"
 
         base_name, sensor = self._sensor_name(metric)
         fields = self._add_rates(host, sensor, metric["fields"], metric.get("timestamp") or time.time())
@@ -292,6 +292,9 @@ class StaleSensorCleaner:
 
     def sweep(self):
         """Clear the configs of sensors without data for max_age. Returns their topics."""
+        if not self.configs:
+            # Nothing received from the broker yet: keep the saved times
+            return []
         now = self.clock()
         stale = [topic for topic, state_topic in self.configs.items()
                  if now - self.last_seen.get(state_topic, now) > self.max_age]

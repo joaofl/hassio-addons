@@ -181,6 +181,8 @@ class TestBadInput(BridgeTest):
     def test_host_from_topic_when_tag_missing(self):
         self.send(metric("mem", {"used": 1}, host=None), topic="telegraf/pi/mem")
         self.assertEqual(self.data()[0][0], "telegraf2ha/pi/mem_69/data")
+        self.send(metric("mem", {"used": 1}, host=None), topic="telegraf//mem")
+        self.assertEqual(self.data()[-1][0], "telegraf2ha/telegraf/mem_69/data")
 
     def test_missing_timestamp(self):
         self.bridge = self.make_bridge(calc_rate="srv_mem_69_used")
@@ -196,6 +198,11 @@ class TestRates(BridgeTest):
         self.send(metric("net", {"bytes_recv": 1000}, interface="eth0", timestamp=100))
         self.send(metric("net", {"bytes_recv": 3000}, interface="eth0", timestamp=110))
         self.assertEqual([d["bytes_recv_dt"] for _, d in self.data()], [0.0, 200.0])
+        self.assertIn("srv_net_eth0_5a_bytes_recv_dt", self.configs())
+
+    def test_calc_rate_ignores_spaces(self):
+        self.bridge = self.make_bridge(calc_rate=" srv_net_eth0_5a_bytes_recv , ")
+        self.send(metric("net", {"bytes_recv": 1000}, interface="eth0", timestamp=100))
         self.assertIn("srv_net_eth0_5a_bytes_recv_dt", self.configs())
 
     def test_non_numeric_field_is_skipped(self):
@@ -238,6 +245,11 @@ class TestCleaner(unittest.TestCase):
         self.assertEqual(self.cleaner.sweep(), ["homeassistant/sensor/srv/cpu_44_usage_idle/config"])
         self.assertEqual(self.cleared, [("homeassistant/sensor/srv/cpu_44_usage_idle/config", "", True)])
         self.assertEqual(self.cleaner.sweep(), [])  # only once
+
+    def test_keeps_saved_times_until_configs_arrive(self):
+        self.cleaner.last_seen = {"telegraf2ha/srv/cpu_44/data": 900.0}
+        self.assertEqual(self.cleaner.sweep(), [])
+        self.assertEqual(self.cleaner.last_seen, {"telegraf2ha/srv/cpu_44/data": 900.0})
 
     def test_ignores_other_integrations(self):
         self.config("homeassistant/sensor/z2m/temp/config", "zigbee2mqtt/kitchen")

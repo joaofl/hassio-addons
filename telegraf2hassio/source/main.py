@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import threading
+import time
 import uuid
 
 from paho.mqtt import client as mqtt_client
@@ -88,12 +89,16 @@ def main():
     tp = telegraf_mqtt_bridge(transmit, args['calc'], args['version'], args['expire_after'])
     # Callbacks run in paho's thread, the cleanup in the main thread
     lock = threading.Lock()
+    # When the current connection started, None while disconnected
+    connected_since = None
 
     def on_connect(client, userdata, flags, reason_code, properties):
+        nonlocal connected_since
         if reason_code.is_failure:
             log.error(f"MQTT broker refused the connection: {reason_code}")
             return
         log.info("Connected to MQTT Broker!")
+        connected_since = time.monotonic()
         client.publish(AVAILABILITY_TOPIC, "online", retain=True)
         # Subscribe on every connect: after a broker restart the new session
         # has no subscriptions.
@@ -107,6 +112,8 @@ def main():
             tp.announce_all()
 
     def on_disconnect(client, userdata, flags, reason_code, properties):
+        nonlocal connected_since
+        connected_since = None
         if reason_code.is_failure:
             log.warning(f"Disconnected from MQTT broker ({reason_code}), reconnecting")
 
@@ -152,6 +159,11 @@ def main():
     # Look for stale sensors every 10 minutes (more often for short test values)
     sweep_interval = min(600, max(5, args['cleanup_after'] * 3600 / 10))
     while not stopping.wait(sweep_interval if cleaner else None):
+        # Only while connected, and once the retained configs have arrived:
+        # removals published while disconnected would be lost
+        since = connected_since
+        if since is None or time.monotonic() - since < 30:
+            continue
         with lock:
             for topic in cleaner.sweep():
                 tp.forget(topic)

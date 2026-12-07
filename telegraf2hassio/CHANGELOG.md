@@ -44,9 +44,11 @@ Changes to check when updating
 - Host networking was removed (together with the unused `/dev/mem`, config and share
   access). A broker set to `localhost` is replaced by Home Assistant's MQTT service;
   a broker running on the host itself, outside of an add-on, must now be set by IP.
-- Metrics that differ only by the `cpu`, `chip`, `sensor`, `name` or `container_name`
-  tag (per-CPU usage, sensor chips, diskio disks, ...) are now separate sensors. Those
-  sensors get new entities; the old, merged ones can be deleted.
+- Sensor names now include the `cpu`, `chip`, `sensor`, `name` and `container_name`
+  tags, so that e.g. per-CPU usage, sensor chips and diskio disks are separate sensors.
+  Sensors of the inputs that set these tags (cpu, sensors, temp, diskio, docker, ...)
+  get new entities, and the old ones stay as unavailable: set `cleanup_after` to
+  remove them, or delete them in Home Assistant.
 - Entity names no longer repeat the host name. Existing entity IDs are not changed.
 
 (Thanks to @plord12, @nicoolaro and @ironboy1 for reporting bugs)
