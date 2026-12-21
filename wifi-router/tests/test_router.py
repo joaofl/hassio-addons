@@ -339,6 +339,9 @@ class TestIPv6(unittest.TestCase):
         fw.apply(c, "end0", {})
         self.assertTrue(all(a[0] == "ip6tables-nft" for a in calls))
 
+    def test_link_local(self):
+        self.assertEqual(str(netsetup.link_local("d8:3a:dd:d5:16:f9")), "fe80::da3a:ddff:fed5:16f9/64")
+
     def test_neighbours6(self):
         out = json.dumps([
             {"dst": "fd12:3456:789a::1:2", "lladdr": "AA:00:00:00:00:01", "state": ["REACHABLE"]},

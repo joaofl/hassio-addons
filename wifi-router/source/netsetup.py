@@ -164,15 +164,32 @@ def setup_address(cfg):
     add_address6(cfg)
 
 
+def link_local(mac):
+    """The EUI-64 link-local address of a MAC address, as the kernel makes it."""
+    b = bytes.fromhex(mac.replace(":", ""))
+    eui = bytes([b[0] ^ 0x02]) + b[1:3] + b"\xff\xfe" + b[3:6]
+    return ipaddress.IPv6Interface((int.from_bytes(b"\xfe\x80" + bytes(6) + eui, "big"), 64))
+
+
 def add_address6(cfg):
-    """Router mode with IPv6: the AP's IPv6 address. Called again after
-    hostapd (re)starts: taking the interface down drops IPv6 addresses."""
-    if cfg.ipv6 and cfg.mode != "bridge":
+    """Router mode with IPv6: the AP's IPv6 address, and a link-local one,
+    which router advertisements come from: NetworkManager turns the kernel's
+    off (addr_gen_mode), and doesn't make one on an interface it leaves alone.
+    Called again after hostapd (re)starts: taking the interface down drops
+    IPv6 addresses."""
+    if not cfg.ipv6 or cfg.mode == "bridge":
+        return
+    addresses = [str(cfg.address6)]
+    try:
+        with open(f"/sys/class/net/{cfg.interface}/address") as f:
+            addresses.append(str(link_local(f.read().strip())))
+    except (OSError, ValueError) as err:
+        log.warning(f"No link-local address for {cfg.interface}: {err}")
+    for address in addresses:
         # nodad: usable right away, and the only router on this network
-        result = run(["ip", "-6", "addr", "replace", str(cfg.address6), "dev", cfg.interface,
-                      "nodad"])
+        result = run(["ip", "-6", "addr", "replace", address, "dev", cfg.interface, "nodad"])
         if result.returncode != 0:
-            log.warning(f"Could not add {cfg.address6} to {cfg.interface}: {result.stderr.strip()}")
+            log.warning(f"Could not add {address} to {cfg.interface}: {result.stderr.strip()}")
 
 
 def add_pool_routes(cfg):
