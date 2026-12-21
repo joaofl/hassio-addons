@@ -13,7 +13,7 @@ import dnsmasq
 import firewall
 import hostapd
 import netsetup
-from clients import ClientStore, normalize_mac
+from clients import ClientStore, normalize_mac, relayed_clients
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ class Router:
         self._proxy_arp = {}
         self._stations = {}
         self._leases = {}
+        self._relayed = {}
         self._polled = 0.0
 
     # Setup
@@ -237,14 +238,17 @@ class Router:
                 leases = dnsmasq.parse_leases(f.read())
         except OSError:
             leases = {}
+        relayed, stale = relayed_clients(stations, leases, netsetup.neighbours(self.cfg.interface))
+        # Checked again by the kernel by the next poll
+        netsetup.nudge(stale)
         with self.lock:
-            self._stations, self._leases = stations, leases
+            self._stations, self._leases, self._relayed = stations, leases, relayed
             self._polled = time.monotonic()
-            self.store.seen(stations, leases)
+            self.store.seen(stations, leases, relayed)
 
     def clients(self):
         with self.lock:
-            return self.store.merged(self._stations, self._leases)
+            return self.store.merged(self._stations, self._leases, self._relayed)
 
     def state(self):
         cfg = self.cfg

@@ -127,8 +127,8 @@ function row(c) {
   const ipCell = el("td", { "data-label": "IP" }, ip);
   if (c.reserved_ip) ipCell.append(el("span", { class: "tag", title: "Reserved address", text: "reserved" }));
 
-  const connected = c.online ? duration(c.connected_time) : `Seen ${ago(c.last_seen)}`;
-  const traffic = c.online ? `↓ ${bytes(c.tx_bytes)}  ↑ ${bytes(c.rx_bytes)}` : "";
+  const connected = c.via ? "" : c.online ? duration(c.connected_time) : `Seen ${ago(c.last_seen)}`;
+  const traffic = c.online && !c.via ? `↓ ${bytes(c.tx_bytes)}  ↑ ${bytes(c.rx_bytes)}` : "";
 
   const defaultLabel = `Default (${state.ap.client_internet ? "allowed" : "blocked"})`;
   const internet = el("select", { "aria-label": "Internet access", onchange: (e) => update(c, { internet: e.target.value }) },
@@ -139,7 +139,7 @@ function row(c) {
 
   const actions = el("td", { class: "actions" },
     iconButton("edit", "Rename or reserve an address", () => openEdit(c)),
-    c.online && !c.blocked ? iconButton("kick", "Disconnect (it may reconnect)", () => kick(c)) : null,
+    c.online && !c.via && !c.blocked ? iconButton("kick", "Disconnect (it may reconnect)", () => kick(c)) : null,
     c.blocked
       ? iconButton("unblock", "Unblock", () => update(c, { blocked: false }))
       : iconButton("block", "Block", () => confirmAction("Block device?",
@@ -153,7 +153,9 @@ function row(c) {
   return el("tr", { class: classes },
     el("td", { class: "c-device" }, device),
     ipCell,
-    el("td", { "data-label": "Signal" }, c.online ? signalBars(c.signal) : null),
+    el("td", { "data-label": "Signal" }, c.via
+      ? el("span", { class: "sub", title: "Connected through a range extender", text: `via ${c.via_name}` })
+      : c.online ? signalBars(c.signal) : null),
     el("td", { class: "num", "data-label": c.online ? "Connected" : "", text: connected }),
     el("td", { class: "num", "data-label": c.online ? "Traffic" : "", text: traffic }),
     el("td", {}, internet),

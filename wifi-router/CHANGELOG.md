@@ -1,10 +1,15 @@
 # Changelog
 
-## [1.0.3] Bridge mode starts
+## [1.0.3] Bridge mode, and devices behind a range extender
 
 - Bridge mode starts again: it turns on proxy ARP through netlink when the
   container's `/proc/sys` is read-only, which stopped it with "Cannot turn on
   proxy ARP on end0: Read-only file system" (#47).
+- Devices connected through a range extender show as connected, "via" the
+  extender, when they answer at their address (#46). The extender connects
+  them under its own MAC address, so the access point only sees the extender.
+  Disconnecting, blocking and the internet setting per device act on MAC
+  addresses, so they don't reach these devices: set them on the extender.
 
 ## [1.0.2] Maintenance
 

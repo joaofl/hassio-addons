@@ -19,6 +19,7 @@ import hostapd  # noqa: E402
 import mqtt_ha  # noqa: E402
 import netsetup  # noqa: E402
 import web  # noqa: E402
+import clients  # noqa: E402
 from clients import ClientStore  # noqa: E402
 from config import ConfigError  # noqa: E402
 
@@ -356,6 +357,41 @@ class TestClients(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_behind_extender(self):
+        # Issue #46: the extender is a station, the devices behind it only
+        # have a lease, and the kernel reaches them at the extender's MAC
+        ext, lamp, plug, gone = ("aa:00:00:00:00:e1", "aa:00:00:00:00:01",
+                                 "aa:00:00:00:00:02", "aa:00:00:00:00:03")
+        stations = {ext: {"signal": -60}}
+        leases = {ext: {"ip": "11.0.0.100", "hostname": "RE315"},
+                  lamp: {"ip": "11.0.0.101", "hostname": "lamp"},
+                  plug: {"ip": "11.0.0.102", "hostname": "plug"},
+                  gone: {"ip": "11.0.0.103", "hostname": "gone"}}
+        neighbours = {"11.0.0.100": {"lladdr": ext, "state": ["REACHABLE"]},
+                      "11.0.0.101": {"lladdr": ext, "state": ["DELAY"]},
+                      "11.0.0.102": {"lladdr": ext, "state": ["STALE"]},
+                      "11.0.0.103": {"lladdr": None, "state": ["FAILED"]}}
+        relayed, stale = clients.relayed_clients(stations, leases, neighbours)
+        self.assertEqual(relayed, {lamp: ext})
+        self.assertEqual(stale, ["11.0.0.102"])
+
+        self.store.seen(stations, leases, relayed)
+        rows = {c["mac"]: c for c in self.store.merged(stations, leases, relayed)}
+        self.assertTrue(rows[lamp]["online"])
+        self.assertEqual((rows[lamp]["via"], rows[lamp]["via_name"]), (ext, "RE315"))
+        self.assertEqual(rows[lamp]["last_seen"], self.now)
+        self.assertFalse(rows[plug]["online"])
+        self.assertIsNone(rows[ext]["via"])
+
+    def test_neighbours(self):
+        out = json.dumps([{"dst": "11.0.0.101", "lladdr": "AA:00:00:00:00:E1", "state": ["STALE"]},
+                          {"dst": "11.0.0.103", "state": ["FAILED"]}])
+        with unittest.mock.patch.object(netsetup, "run",
+                                        return_value=unittest.mock.Mock(stdout=out)):
+            self.assertEqual(netsetup.neighbours("wlan0"), {
+                "11.0.0.101": {"lladdr": "aa:00:00:00:00:e1", "state": ["STALE"]},
+                "11.0.0.103": {"lladdr": None, "state": ["FAILED"]}})
 
     def test_update_and_persist(self):
         changed = self.store.update("AA-00-00-00-00-01", {"name": " Lamp ", "reserved_ip": "11.0.0.10",

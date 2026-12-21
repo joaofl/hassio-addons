@@ -231,6 +231,34 @@ def restore_proxy_arp(interface, old):
         log.warning(f"Could not restore proxy ARP on {interface}: {err}")
 
 
+def neighbours(interface):
+    """{ip: {"lladdr": mac or None, "state": [..]}} of the interface's IPv4
+    neighbour (ARP) table."""
+    result = run(["ip", "-j", "-4", "neigh", "show", "dev", interface])
+    try:
+        data = json.loads(result.stdout or "[]")
+    except ValueError:
+        return {}
+    return {n["dst"]: {"lladdr": (n.get("lladdr") or "").lower() or None,
+                       "state": n.get("state", [])}
+            for n in data if "dst" in n}
+
+
+def nudge(ips):
+    """Send each address an empty UDP datagram (to the discard port): the
+    kernel then checks a stale neighbour entry again with ARP, so the next
+    neighbours() tells whether the device still answers."""
+    if not ips:
+        return
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setblocking(False)
+        for ip in ips:
+            try:
+                sock.sendto(b"", (ip, 9))
+            except OSError:
+                pass
+
+
 def teardown_address(interface):
     run(["ip", "addr", "flush", "dev", interface])
     run(["ip", "link", "set", interface, "down"])

@@ -110,12 +110,12 @@ class ClientStore:
         self.clients.pop(normalize_mac(mac), None)
         self.save()
 
-    def seen(self, stations, leases):
+    def seen(self, stations, leases, relayed=None):
         """Record the connected clients and DHCP host names. Saves only when
         something new is learnt, not on every poll."""
         now = self.clock()
         new = False
-        for mac in stations:
+        for mac in [*stations, *(relayed or {})]:
             client = self.clients.get(mac)
             if client is None:
                 client = self.clients[mac] = {"first_seen": now}
@@ -129,12 +129,16 @@ class ClientStore:
         if new:
             self.save()
 
-    def merged(self, stations, leases):
-        """All known clients, connected first, as dicts for the UI and sensors."""
+    def merged(self, stations, leases, relayed=None):
+        """All known clients, connected first, as dicts for the UI and sensors.
+        relayed: {mac: station} of the clients connected through another
+        station, a range extender (see relayed_clients)."""
+        relayed = relayed or {}
         result = []
         for mac in set(self.clients) | set(stations) | set(leases):
             c = self.get(mac)
             sta = stations.get(mac)
+            via = relayed.get(mac) if sta is None else None
             lease = leases.get(mac, {})
             hostname = lease.get("hostname") or c.get("hostname", "")
             result.append({
@@ -145,12 +149,42 @@ class ClientStore:
                 "ip": lease.get("ip") or c["reserved_ip"],
                 "reserved_ip": c["reserved_ip"],
                 "lease_expiry": lease.get("expiry"),
-                "online": sta is not None,
+                "online": sta is not None or via is not None,
+                "via": via,
+                "via_name": (self.get(via)["name"] or leases.get(via, {}).get("hostname")
+                             or via) if via else None,
                 "blocked": c["blocked"],
                 "internet": c["internet"],
                 "first_seen": c.get("first_seen"),
-                "last_seen": self.clock() if sta else c.get("last_seen"),
+                "last_seen": self.clock() if sta or via else c.get("last_seen"),
                 **(sta or {}),
             })
         result.sort(key=lambda r: (not r["online"], (r["name"] or "~").lower(), r["mac"]))
         return result
+
+
+# Neighbour states of an address that answered lately
+FRESH = {"REACHABLE", "DELAY", "PROBE"}
+
+
+def relayed_clients(stations, leases, neighbours):
+    """Clients behind a range extender (issue #46): not stations of the access
+    point, but with a lease whose address the kernel reaches through a
+    station's MAC address, the extender's, as extenders put theirs on the
+    frames of their clients.
+
+    Returns ({mac: station}, [addresses to nudge]): the connected ones, and
+    the ones with a stale neighbour entry to check again (netsetup.nudge)."""
+    relayed, stale = {}, []
+    for mac, lease in leases.items():
+        if mac in stations or not lease.get("ip"):
+            continue
+        n = neighbours.get(lease["ip"])
+        if not n:
+            continue
+        if FRESH & set(n["state"]):
+            if n["lladdr"] in stations and n["lladdr"] != mac:
+                relayed[mac] = n["lladdr"]
+        elif "STALE" in n["state"]:
+            stale.append(lease["ip"])
+    return relayed, stale
