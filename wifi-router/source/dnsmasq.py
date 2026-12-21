@@ -3,8 +3,9 @@
 import re
 
 
-def dnsmasq_conf(cfg, lease_file, hosts_file, upstream=None):
-    """The dnsmasq config for cfg (a config.Config)."""
+def dnsmasq_conf(cfg, lease_file, hosts_file, upstream=None, ipv6_internet=False):
+    """The dnsmasq config for cfg (a config.Config). ipv6_internet: the host
+    has an IPv6 default route, so the clients get one too."""
     dns = ",".join(cfg.dns_servers) or str(cfg.gateway)
     lines = [
         f"interface={cfg.interface}",
@@ -32,6 +33,20 @@ def dnsmasq_conf(cfg, lease_file, hosts_file, upstream=None):
         # Reserved addresses and names; re-read on SIGHUP
         f"dhcp-hostsfile={hosts_file}",
     ]
+    if cfg.ipv6 and cfg.mode != "bridge":
+        prefix = cfg.ipv6_prefix.network_address
+        lines += [
+            f"listen-address={cfg.address6.ip}",
+            # Router advertisements: SLAAC addresses (all clients, Android
+            # too), and DHCPv6 ones from ::1000 to ::ffff for those that ask
+            "enable-ra",
+            f"dhcp-range={prefix + 0x1000},{prefix + 0xffff},slaac,64,{cfg.lease_hours}h",
+            # Advertise every 60 s; without IPv6 upstream, a router lifetime
+            # of 0: the network, but no default route that leads nowhere
+            f"ra-param={cfg.interface},60" + ("" if ipv6_internet else ",0"),
+            # [::]: dnsmasq's own address
+            "dhcp-option=option6:dns-server,[::]",
+        ]
     if cfg.mode != "bridge":
         lines += [
             # Client names resolve, as <name> and <name>.lan

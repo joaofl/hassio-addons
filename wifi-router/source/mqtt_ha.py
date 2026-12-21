@@ -178,7 +178,7 @@ class HAEntities:
             topic = f"{BASE}/{self.cfg.interface}/client/{key}"
             self._publish(topic, "home" if client["online"] else "not_home", retain=True)
             self._publish(f"{topic}/attributes", {
-                "ip": client["ip"], "mac": mac, "host_name": client["hostname"],
+                "ip": client["ip"], "ipv6": client.get("ipv6", []), "mac": mac, "host_name": client["hostname"],
                 "signal": client.get("signal"),
             }, retain=True)
 

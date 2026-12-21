@@ -284,6 +284,72 @@ class TestBridge(unittest.TestCase):
                          self.LAN)
 
 
+class TestIPv6(unittest.TestCase):
+    """Issue #45."""
+
+    def v6(self, **options):
+        c = cfg(address="11.0.0.1", ipv6=True, **options)
+        if c.ipv6_prefix is None:
+            c.ipv6_prefix = ipaddress.IPv6Network("fd12:3456:789a::/64")
+        return c
+
+    def test_prefix(self):
+        self.assertIsNone(cfg().ipv6_prefix)
+        self.assertEqual(str(cfg(ipv6_prefix="2001:db8:1:2::5/64").ipv6_prefix), "2001:db8:1:2::/64")
+        self.assertEqual(str(self.v6().address6), "fd12:3456:789a::1/64")
+        for bad in ("2001:db8::/48", "fe80::/64", "nope", "10.0.0.0/24"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ConfigError, "ipv6_prefix"):
+                cfg(ipv6_prefix=bad)
+
+    def test_ula_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "ula")
+            net = config.ula_prefix(path)
+            self.assertEqual(net.prefixlen, 64)
+            self.assertTrue(str(net).startswith("fd"))
+            self.assertEqual(config.ula_prefix(path), net)
+
+    def test_dnsmasq(self):
+        conf = dnsmasq.dnsmasq_conf(self.v6(), "/data/l", "/data/h", "end0").splitlines()
+        self.assertIn("listen-address=fd12:3456:789a::1", conf)
+        self.assertIn("enable-ra", conf)
+        self.assertIn("dhcp-range=fd12:3456:789a::1000,fd12:3456:789a::ffff,slaac,64,24h", conf)
+        # No IPv6 internet: no default route for the clients
+        self.assertIn("ra-param=wlan0,60,0", conf)
+        conf = dnsmasq.dnsmasq_conf(self.v6(), "/data/l", "/data/h", "end0", ipv6_internet=True)
+        self.assertIn("ra-param=wlan0,60\n", conf)
+        self.assertNotIn("enable-ra", dnsmasq.dnsmasq_conf(cfg(), "/data/l", "/data/h", "end0"))
+
+    def test_firewall(self):
+        c = self.v6(client_internet=False, client_lan=True)
+        rules = firewall.forward_rules(c, "end0", {"aa:00:00:00:00:01": True}, ipv6=True)
+        flat = [" ".join(r) for r in rules]
+        self.assertIn("-i wlan0 -o end0 -d fc00::/7 -j ACCEPT", flat)
+        self.assertIn("-i end0 -o wlan0 -j DROP", flat)
+        self.assertEqual(flat[-1], "-i wlan0 -o end0 -j REJECT --reject-with icmp6-port-unreachable")
+        self.assertFalse(any("192.168" in r or "icmp-port" in r for r in flat))
+        self.assertEqual(firewall.nat_rules(c, "end0", ipv6=True),
+                         [["-s", "fd12:3456:789a::/64", "-o", "end0", "-j", "MASQUERADE"]])
+        # A routed prefix goes out as it is
+        self.assertEqual(firewall.nat_rules(self.v6(ipv6_prefix="2001:db8:1:2::/64"), "end0",
+                                            ipv6=True), [])
+        self.assertEqual(firewall.ip6tables("iptables-nft"), "ip6tables-nft")
+        calls = []
+        fw = firewall.Firewall("ip6tables-nft", run=lambda a: calls.append(a) or True, ipv6=True)
+        fw.apply(c, "end0", {})
+        self.assertTrue(all(a[0] == "ip6tables-nft" for a in calls))
+
+    def test_neighbours6(self):
+        out = json.dumps([
+            {"dst": "fd12:3456:789a::1:2", "lladdr": "AA:00:00:00:00:01", "state": ["REACHABLE"]},
+            {"dst": "fe80::1", "lladdr": "aa:00:00:00:00:01", "state": ["STALE"]},
+            {"dst": "fd12:3456:789a::99", "state": ["FAILED"]}])
+        with unittest.mock.patch.object(netsetup, "run",
+                                        return_value=unittest.mock.Mock(stdout=out)):
+            self.assertEqual(netsetup.neighbours6("wlan0"),
+                             {"aa:00:00:00:00:01": ["fd12:3456:789a::1:2"]})
+
+
 class TestProxyArp(unittest.TestCase):
     """Issue #47: /proc/sys is read-only in the container, so proxy ARP goes
     through netlink."""

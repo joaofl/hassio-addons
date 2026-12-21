@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0] IPv6
+
+- IPv6 in router mode, with the new `ipv6` option (#45): router advertisements
+  (SLAAC) and DHCPv6 on a unique local network the app picks, or on the one in
+  `ipv6_prefix`. With IPv6 internet on Home Assistant, the devices reach it too,
+  with NAT for a unique local network; without it, they get no IPv6 default
+  route. The internet and LAN settings, per device too, apply to IPv6 as to IPv4.
+- The page and the device trackers show the devices' IPv6 addresses.
+
 ## [1.0.3] Bridge mode, and devices behind a range extender
 
 - Bridge mode starts again: it turns on proxy ARP through netlink when the

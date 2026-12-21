@@ -64,6 +64,27 @@ computer, once your router knows where their network is: add a static route on
 your router to the devices' network (e.g. `192.168.50.0/24`) through Home
 Assistant's LAN address (e.g. `192.168.1.10`).
 
+### IPv6
+
+With `ipv6: true`, router mode gives the devices IPv6 addresses too: Home
+Assistant sends router advertisements, so they configure an address themselves
+(SLAAC), and DHCPv6 gives one to those that ask. Home Assistant is their IPv6 DNS
+server.
+
+- **Network:** by default a unique local network (`fdxx:xxxx:xxxx::/64`) that the
+  app picks once and keeps. To use another one, set `ipv6_prefix`, e.g. a `/64`
+  your router routes to Home Assistant.
+- **Internet:** when Home Assistant has an IPv6 default route, the devices get one
+  too, with NAT for a unique local network (a routed network goes out as it is).
+  Without it, they get no IPv6 default route, so they keep using IPv4 for the
+  internet, and still reach Home Assistant over IPv6 (e.g. for Matter).
+- **Access control:** `client_internet`, `client_lan` and the per-device internet
+  setting apply to IPv6 as to IPv4. For IPv6, the LAN is unique local addresses
+  (`fc00::/7`).
+- The page lists each device's IPv6 addresses once it has used them.
+
+Bridge mode has no IPv6 yet: with `ipv6: true`, its devices get IPv4 only.
+
 ### Bridge
 
 The devices join your LAN: they get LAN addresses, with your router as their
@@ -113,7 +134,7 @@ With MQTT, a **Wi-Fi _\<ssid\>_** device with:
   `clients` attribute;
 - **Access point**: on while the access point runs;
 - with `device_trackers` on, a device tracker for each device that has connected:
-  _home_ while it is connected, with its IP and MAC address as attributes.
+  _home_ while it is connected, with its IP, IPv6 and MAC addresses as attributes.
 
 ## Options
 

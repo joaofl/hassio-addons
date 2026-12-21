@@ -83,6 +83,7 @@ function render() {
     el("span", { text: `${ap.interface} · ${ap.band} GHz · channel ${ap.channel}` }),
     el("span", { text: ap.mode === "bridge" ? `bridged to ${ap.network} on ${ap.upstream}` : ap.address }),
     el("span", { text: `DHCP ${ap.dhcp_range[0]} – ${ap.dhcp_range[1]}` }),
+    ap.ipv6_network ? el("span", { class: "mono", text: ap.ipv6_network }) : null,
     ap.started_at ? el("span", { text: `up ${duration(state.now - ap.started_at)}` }) : null,
   );
   const status = $("status");
@@ -126,6 +127,7 @@ function row(c) {
   const ip = el("span", { class: "mono", text: c.ip || "–" });
   const ipCell = el("td", { "data-label": "IP" }, ip);
   if (c.reserved_ip) ipCell.append(el("span", { class: "tag", title: "Reserved address", text: "reserved" }));
+  for (const addr of c.ipv6 || []) ipCell.append(el("div", { class: "sub mono", text: addr }));
 
   const connected = c.via ? "" : c.online ? duration(c.connected_time) : `Seen ${ago(c.last_seen)}`;
   const traffic = c.online && !c.via ? `↓ ${bytes(c.tx_bytes)}  ↑ ${bytes(c.rx_bytes)}` : "";

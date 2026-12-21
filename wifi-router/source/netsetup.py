@@ -105,6 +105,34 @@ def _default_routes():
     return sorted(routes, key=lambda r: r.get("metric", 0))
 
 
+def ipv6_enabled(interface):
+    """IPv6 is not disabled on the interface (disable_ipv6, which the app
+    can't change: /proc/sys is read-only in its container)."""
+    try:
+        with open(f"/proc/sys/net/ipv6/conf/{interface}/disable_ipv6") as f:
+            return f.read().strip() == "0"
+    except OSError:
+        return False
+
+
+def ipv6_forwarding():
+    try:
+        with open("/proc/sys/net/ipv6/conf/all/forwarding") as f:
+            return f.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def ipv6_default_route(interface):
+    """The host reaches the IPv6 internet through interface."""
+    result = run(["ip", "-j", "-6", "route", "show", "default"])
+    try:
+        routes = json.loads(result.stdout or "[]")
+    except ValueError:
+        return False
+    return any(r.get("dev") == interface for r in routes)
+
+
 def default_route_interface():
     routes = _default_routes()
     return routes[0]["dev"] if routes else None
@@ -133,6 +161,18 @@ def setup_address(cfg):
     extra = ["noprefixroute"] if cfg.mode == "bridge" else []
     run(["ip", "addr", "add", str(cfg.address), "dev", iface, *extra], check=True)
     run(["ip", "link", "set", iface, "up"])
+    add_address6(cfg)
+
+
+def add_address6(cfg):
+    """Router mode with IPv6: the AP's IPv6 address. Called again after
+    hostapd (re)starts: taking the interface down drops IPv6 addresses."""
+    if cfg.ipv6 and cfg.mode != "bridge":
+        # nodad: usable right away, and the only router on this network
+        result = run(["ip", "-6", "addr", "replace", str(cfg.address6), "dev", cfg.interface,
+                      "nodad"])
+        if result.returncode != 0:
+            log.warning(f"Could not add {cfg.address6} to {cfg.interface}: {result.stderr.strip()}")
 
 
 def add_pool_routes(cfg):
@@ -242,6 +282,28 @@ def neighbours(interface):
     return {n["dst"]: {"lladdr": (n.get("lladdr") or "").lower() or None,
                        "state": n.get("state", [])}
             for n in data if "dst" in n}
+
+
+def neighbours6(interface):
+    """{mac: [IPv6 addresses]} of the interface's IPv6 neighbours, without
+    the link-local ones."""
+    result = run(["ip", "-j", "-6", "neigh", "show", "dev", interface])
+    try:
+        data = json.loads(result.stdout or "[]")
+    except ValueError:
+        return {}
+    found = {}
+    for n in data:
+        mac, ip = (n.get("lladdr") or "").lower(), n.get("dst", "")
+        if not mac or not ip or "FAILED" in n.get("state", []):
+            continue
+        try:
+            if ipaddress.IPv6Address(ip).is_link_local:
+                continue
+        except ValueError:
+            continue
+        found.setdefault(mac, []).append(ip)
+    return {mac: sorted(ips) for mac, ips in found.items()}
 
 
 def nudge(ips):

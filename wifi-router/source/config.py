@@ -37,6 +37,9 @@ class Config:
     upstream_interface: str = ""
     # Bridge mode: the LAN's router, found when starting
     lan_gateway: ipaddress.IPv4Address = None
+    # IPv6 (router mode): the clients' /64, None until the app picks a ULA one
+    ipv6: bool = False
+    ipv6_prefix: ipaddress.IPv6Network = None
     device_trackers: bool = False
     hostapd_options: list = field(default_factory=list)
     dnsmasq_options: list = field(default_factory=list)
@@ -50,6 +53,11 @@ class Config:
     def gateway(self):
         """The clients' gateway: the host, or in bridge mode the LAN's router."""
         return self.lan_gateway if self.mode == "bridge" else self.address.ip
+
+    @property
+    def address6(self):
+        """The AP's IPv6 address: ::1 of the prefix."""
+        return ipaddress.IPv6Interface(f"{self.ipv6_prefix[1]}/{self.ipv6_prefix.prefixlen}")
 
     @property
     def pool(self):
@@ -144,6 +152,8 @@ def parse(options):
 
     dns_servers = [str(_ip(s, "dns_servers")) for s in options.get("dns_servers") or []]
 
+    ipv6_prefix = _ipv6_prefix(_str(options, "ipv6_prefix"))
+
     return Config(
         interface=interface, ssid=ssid, passphrase=passphrase, band=band, channel=channel,
         country=country, hide_ssid=_bool(options, "hide_ssid"),
@@ -152,11 +162,43 @@ def parse(options):
         dns_servers=dns_servers, client_internet=_bool(options, "client_internet"),
         client_lan=_bool(options, "client_lan"),
         upstream_interface=_str(options, "upstream_interface"),
+        ipv6=_bool(options, "ipv6"), ipv6_prefix=ipv6_prefix,
         device_trackers=_bool(options, "device_trackers"),
         hostapd_options=_lines(options, "hostapd_options"),
         dnsmasq_options=_lines(options, "dnsmasq_options"),
         log_level=_str(options, "log_level", "info"),
     )
+
+
+def _ipv6_prefix(value):
+    """The clients' IPv6 network: a /64, as SLAAC needs. None: the app picks one."""
+    if not value:
+        return None
+    try:
+        net = ipaddress.IPv6Network(value.strip("'\""), strict=False)
+    except ValueError:
+        raise ConfigError(f"ipv6_prefix: '{value}' is not an IPv6 network, e.g. "
+                          "fd12:3456:789a:1::/64") from None
+    if net.prefixlen != 64:
+        raise ConfigError("ipv6_prefix: a /64 network, e.g. fd12:3456:789a:1::/64")
+    if net.is_link_local or net.is_multicast or net.is_loopback or net.is_unspecified:
+        raise ConfigError(f"ipv6_prefix: {net} can't be the clients' network")
+    return net
+
+
+def ula_prefix(path):
+    """A random IPv6 unique local /64 (RFC 4193), the same each time: kept in path."""
+    try:
+        with open(path) as f:
+            return _ipv6_prefix(f.read().strip())
+    except (OSError, ConfigError):
+        pass
+    import secrets
+    global_id = secrets.randbits(40)
+    net = ipaddress.IPv6Network(((0xfd << 120) | (global_id << 80), 64))
+    with open(path, "w") as f:
+        f.write(f"{net}\n")
+    return net
 
 
 def _bridge_range(options):

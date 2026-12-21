@@ -129,11 +129,12 @@ class ClientStore:
         if new:
             self.save()
 
-    def merged(self, stations, leases, relayed=None):
+    def merged(self, stations, leases, relayed=None, ipv6=None):
         """All known clients, connected first, as dicts for the UI and sensors.
         relayed: {mac: station} of the clients connected through another
-        station, a range extender (see relayed_clients)."""
+        station, a range extender (see relayed_clients). ipv6: {mac: [addresses]}."""
         relayed = relayed or {}
+        ipv6 = ipv6 or {}
         result = []
         for mac in set(self.clients) | set(stations) | set(leases):
             c = self.get(mac)
@@ -148,6 +149,7 @@ class ClientStore:
                 "hostname": hostname,
                 "ip": lease.get("ip") or c["reserved_ip"],
                 "reserved_ip": c["reserved_ip"],
+                "ipv6": ipv6.get(mac, []),
                 "lease_expiry": lease.get("expiry"),
                 "online": sta is not None or via is not None,
                 "via": via,
