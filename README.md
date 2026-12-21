@@ -17,3 +17,7 @@ Or add this URL under **Settings → Apps → Install app → ⋮ → Repositori
 ```text
 https://github.com/joaofl/hassio-addons
 ```
+
+## License
+
+[MIT](LICENSE)
