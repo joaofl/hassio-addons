@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.3] Bridge mode starts
+
+- Bridge mode starts again: it turns on proxy ARP through netlink when the
+  container's `/proc/sys` is read-only, which stopped it with "Cannot turn on
+  proxy ARP on end0: Read-only file system" (#47).
+
 ## [1.0.2] Maintenance
 
 - Calls the Supervisor API through its socket, which replaces calls over TCP

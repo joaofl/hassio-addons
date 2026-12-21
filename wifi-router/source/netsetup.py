@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 import struct
 import subprocess
 import time
@@ -141,24 +142,83 @@ def add_pool_routes(cfg):
         run(["ip", "route", "replace", str(net), "dev", cfg.interface, "src", str(cfg.address.ip)])
 
 
+# rtnetlink, to change an interface's IPv4 settings without /proc/sys, which
+# is read-only in the app's container (issue #47)
+NETLINK_ROUTE = 0
+RTM_SETLINK = 19
+NLM_F_REQUEST = 0x1
+NLM_F_ACK = 0x4
+NLMSG_ERROR = 2
+IFLA_AF_SPEC = 26
+IFLA_INET_CONF = 1
+IPV4_DEVCONF_PROXY_ARP = 3
+
+
+def _nlattr(kind, payload):
+    attr = struct.pack("=HH", 4 + len(payload), kind) + payload
+    return attr + b"\0" * (-len(attr) % 4)
+
+
+def set_devconf(interface, option, value):
+    """Set one of an interface's IPv4 settings (an IPV4_DEVCONF_* option, e.g.
+    proxy_arp) through rtnetlink, as /proc/sys/net/ipv4/conf/<interface>/
+    would. Needs CAP_NET_ADMIN. Raises OSError."""
+    index = socket.if_nametoindex(interface)
+    conf = _nlattr(IFLA_INET_CONF, _nlattr(option, struct.pack("=I", value)))
+    # struct ifinfomsg: family, pad, type, index, flags, change
+    body = struct.pack("=BxHiII", socket.AF_UNSPEC, 0, index, 0, 0) + \
+        _nlattr(IFLA_AF_SPEC | 0x8000, _nlattr(socket.AF_INET, conf))  # NLA_F_NESTED
+    message = struct.pack("=IHHII", 16 + len(body), RTM_SETLINK, NLM_F_REQUEST | NLM_F_ACK,
+                          1, 0) + body
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_ROUTE) as sock:
+        sock.settimeout(5)
+        sock.sendto(message, (0, 0))
+        reply = sock.recv(65536)
+    length, kind = struct.unpack_from("=IH", reply)
+    if kind != NLMSG_ERROR:
+        raise OSError(f"unexpected netlink reply {kind}")
+    (error,) = struct.unpack_from("=i", reply, 16)
+    if error:
+        raise OSError(-error, os.strerror(-error))
+
+
+def _proxy_arp_path(interface):
+    return f"/proc/sys/net/ipv4/conf/{interface}/proxy_arp"
+
+
+def get_proxy_arp(interface):
+    """The interface's proxy_arp setting, or None. Reading /proc/sys works
+    also where it is read-only."""
+    try:
+        with open(_proxy_arp_path(interface)) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _write_proxy_arp(interface, value):
+    try:
+        with open(_proxy_arp_path(interface), "w") as f:
+            f.write(str(value))
+    except OSError as err:
+        # Read-only file system: the container's /proc/sys, issue #47
+        try:
+            set_devconf(interface, IPV4_DEVCONF_PROXY_ARP, value)
+        except OSError as nl_err:
+            raise OSError(f"{err}; through netlink: {nl_err}") from None
+
+
 def set_proxy_arp(interface, value):
     """Answer ARP requests for addresses routed through another interface:
     how the Wi-Fi and the LAN become one network in bridge mode, while the
     host's own network setup stays as it is. Returns the old value."""
-    path = f"/proc/sys/net/ipv4/conf/{interface}/proxy_arp"
+    old = get_proxy_arp(interface)
     try:
-        with open(path) as f:
-            old = int(f.read().strip())
-        with open(path, "w") as f:
-            f.write(str(value))
-    except (OSError, ValueError) as err:
+        _write_proxy_arp(interface, value)
+    except OSError as err:
         raise RuntimeError(f"Cannot turn on proxy ARP on {interface}: {err}") from None
-    try:
-        # Answer right away rather than after up to 0.8 s
-        with open(f"/proc/sys/net/ipv4/neigh/{interface}/proxy_delay", "w") as f:
-            f.write("0")
-    except OSError:
-        pass
+    # Answer right away rather than after up to 0.8 s
+    run(["ip", "ntable", "change", "name", "arp_cache", "dev", interface, "proxy_delay", "0"])
     return old
 
 
@@ -166,8 +226,7 @@ def restore_proxy_arp(interface, old):
     if old is None:
         return
     try:
-        with open(f"/proc/sys/net/ipv4/conf/{interface}/proxy_arp", "w") as f:
-            f.write(str(old))
+        _write_proxy_arp(interface, old)
     except OSError as err:
         log.warning(f"Could not restore proxy ARP on {interface}: {err}")
 

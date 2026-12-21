@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -280,6 +281,69 @@ class TestBridge(unittest.TestCase):
             self.assertIsNone(netsetup.default_gateway("wlan0"))
         self.assertEqual(netsetup.interface_address("end0", [("wlan0", None), ("end0", self.LAN)]),
                          self.LAN)
+
+
+class TestProxyArp(unittest.TestCase):
+    """Issue #47: /proc/sys is read-only in the container, so proxy ARP goes
+    through netlink."""
+
+    def test_falls_back_to_netlink(self):
+        def fake_open(path, mode="r"):
+            if "w" in mode:
+                raise OSError(30, "Read-only file system")
+            return unittest.mock.mock_open(read_data="0\n")()
+
+        calls = []
+        with unittest.mock.patch("builtins.open", fake_open), \
+                unittest.mock.patch.object(netsetup, "set_devconf",
+                                           lambda *args: calls.append(args)), \
+                unittest.mock.patch.object(netsetup, "run"):
+            self.assertEqual(netsetup.set_proxy_arp("end0", 1), 0)
+            netsetup.restore_proxy_arp("end0", 0)
+        self.assertEqual(calls, [("end0", netsetup.IPV4_DEVCONF_PROXY_ARP, 1),
+                                 ("end0", netsetup.IPV4_DEVCONF_PROXY_ARP, 0)])
+
+    def test_both_fail(self):
+        def fail(*args):
+            raise OSError(1, "Operation not permitted")
+
+        with unittest.mock.patch("builtins.open", unittest.mock.mock_open(read_data="0")) as m, \
+                unittest.mock.patch.object(netsetup, "set_devconf", fail):
+            m.side_effect = [m.return_value, OSError(30, "Read-only file system")]
+            with self.assertRaisesRegex(RuntimeError, "end0.*Read-only.*netlink.*not permitted"):
+                netsetup.set_proxy_arp("end0", 1)
+
+    def test_message(self):
+        sent = []
+
+        class FakeSocket:
+            def __init__(self, *args):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def settimeout(self, t):
+                pass
+
+            def sendto(self, data, addr):
+                sent.append(data)
+
+            def recv(self, size):
+                return struct.pack("=IHHIIi", 36, 2, 0, 1, 0, 0) + sent[0][:16]
+
+        with unittest.mock.patch.object(netsetup.socket, "socket", FakeSocket), \
+                unittest.mock.patch.object(netsetup.socket, "if_nametoindex", return_value=7):
+            netsetup.set_devconf("end0", netsetup.IPV4_DEVCONF_PROXY_ARP, 1)
+        msg = sent[0]
+        self.assertEqual(struct.unpack_from("=IHH", msg), (len(msg), 19, 0x5))
+        self.assertEqual(struct.unpack_from("=i", msg, 20)[0], 7)
+        # IFLA_AF_SPEC { AF_INET { IFLA_INET_CONF { PROXY_ARP: 1 } } }
+        self.assertEqual(msg[32:], struct.pack("=HHHHHHHHI", 20, 26 | 0x8000, 16, 2, 12, 1,
+                                                8, 3, 1))
 
 
 class TestClients(unittest.TestCase):
