@@ -24,6 +24,10 @@ PRIVATE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0
                     "169.254.0.0/16")
 # The same for IPv6: unique local addresses
 PRIVATE_NETWORKS6 = ("fc00::/7",)
+# In l2_bridge mode the clients' broadcasts, multicast (e.g. mDNS) and IPv6
+# link-local traffic reach the LAN too
+BRIDGED_NETWORKS = (*PRIVATE_NETWORKS, "224.0.0.0/4", "255.255.255.255/32")
+BRIDGED_NETWORKS6 = (*PRIVATE_NETWORKS6, "fe80::/10", "ff00::/8")
 
 
 def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
@@ -58,11 +62,43 @@ def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
     return rules
 
 
+def bridged_rules(cfg, upstream, internet_overrides, ipv6=False):
+    """The rules of FORWARD_CHAIN in l2_bridge mode, where iptables sees what
+    the bridge forwards (br_netfilter): matched by the bridge's ports. Also
+    needed to allow it all, as Docker's policy is to drop it."""
+    def bridged(port_in, port_out):
+        return ["-m", "physdev", "--physdev-is-bridged", "--physdev-in", port_in,
+                "--physdev-out", port_out]
+    to_lan = bridged(cfg.interface, upstream)
+    reject = ["-j", "DROP"]
+    # What the clients need to get on the network and find names: DHCP and
+    # DNS, and for IPv6 also neighbour and router discovery
+    rules = [
+        [*bridged(upstream, cfg.interface), "-j", "ACCEPT"],
+        [*to_lan, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
+        [*to_lan, "-p", "udp", "--dport", "547" if ipv6 else "67", "-j", "ACCEPT"],
+    ]
+    if ipv6:
+        rules += [[*to_lan, "-p", "ipv6-icmp", "--icmpv6-type", kind, "-j", "ACCEPT"]
+                  for kind in ("133", "135", "136", "143")]
+    networks = BRIDGED_NETWORKS6 if ipv6 else BRIDGED_NETWORKS
+    for net in PRIVATE_NETWORKS6 + ("fe80::/10",) if ipv6 else PRIVATE_NETWORKS:
+        rules += [[*to_lan, "-d", net, "-p", proto, "--dport", "53", "-j", "ACCEPT"]
+                  for proto in ("udp", "tcp")]
+    for net in networks:
+        rules.append([*to_lan, "-d", net] + (["-j", "ACCEPT"] if cfg.client_lan else reject))
+    for mac, allowed in sorted(internet_overrides.items()):
+        rules.append([*to_lan, "-m", "mac", "--mac-source", mac]
+                     + (["-j", "ACCEPT"] if allowed else reject))
+    rules.append([*to_lan] + (["-j", "ACCEPT"] if cfg.client_internet else reject))
+    return rules
+
+
 def nat_rules(cfg, upstream, ipv6=False):
     """The rules of NAT_CHAIN: the clients' traffic leaves with the host's
-    address. None in bridge mode: the clients have LAN addresses. For IPv6,
+    address. None in the bridge modes: the clients have LAN addresses. For IPv6,
     only from a unique local prefix: a global one is routed as it is."""
-    if cfg.mode == "bridge":
+    if cfg.mode != "router":
         return []
     if ipv6:
         if not cfg.ipv6_prefix.subnet_of(ipaddress.IPv6Network(PRIVATE_NETWORKS6[0])):
@@ -97,8 +133,9 @@ class Firewall:
             self._ipt("-t", table, "-I", parent, "1", "-j", chain)
 
     def apply(self, cfg, upstream, internet_overrides):
+        rules = bridged_rules if cfg.mode == "l2_bridge" else forward_rules
         self._chain("filter", FORWARD_CHAIN, "FORWARD",
-                    forward_rules(cfg, upstream, internet_overrides, self.ipv6))
+                    rules(cfg, upstream, internet_overrides, self.ipv6))
         self._chain("nat", NAT_CHAIN, "POSTROUTING", nat_rules(cfg, upstream, self.ipv6))
 
     def remove(self):

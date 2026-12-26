@@ -12,7 +12,9 @@ import config
 import dnsmasq
 import firewall
 import hostapd
+import lanbridge
 import netsetup
+import snoop
 from clients import ClientStore, normalize_mac, relayed_clients
 
 log = logging.getLogger(__name__)
@@ -86,6 +88,10 @@ class Router:
         self.error = None
         # Bridge mode: {interface: proxy_arp value before}
         self._proxy_arp = {}
+        # l2_bridge mode: the link to the LAN, and what is learnt of the
+        # devices' addresses
+        self._bridge = None
+        self._snoop = None
         self._stations = {}
         self._leases = {}
         self._relayed = {}
@@ -98,9 +104,17 @@ class Router:
         cfg = self.cfg
         os.makedirs(self.run_dir, exist_ok=True)
         netsetup.check_interface(cfg.interface)
+        lanbridge.clean_up(cfg.interface)
+        if cfg.mode == "l2_bridge":
+            self._wait_for_lan()
         host_addresses = netsetup.addresses()
         self.upstream = cfg.upstream_interface or netsetup.default_route_interface()
-        if cfg.mode == "bridge":
+        if cfg.mode == "l2_bridge":
+            self._check_l2_bridge()
+            log.info(f"Access point on {cfg.interface}: '{cfg.ssid}', channel {cfg.channel} "
+                     f"({cfg.band} GHz), on the same network as {self.upstream}: the LAN's "
+                     "DHCP server gives the devices their addresses")
+        elif cfg.mode == "bridge":
             if not self.upstream:
                 raise config.ConfigError("bridge mode: no upstream interface (no default route)")
             config.bridge_to(cfg, netsetup.interface_address(self.upstream, host_addresses),
@@ -118,8 +132,12 @@ class Router:
         netsetup.unblock_wifi()
         netsetup.set_managed(cfg.interface, False)
         netsetup.wait_unmanaged(cfg.interface)
-        netsetup.setup_address(cfg)
-        netsetup.enable_forwarding()
+        if cfg.mode == "l2_bridge":
+            netsetup.clear_address(cfg.interface)
+            self._start_l2_bridge()
+        else:
+            netsetup.setup_address(cfg)
+            netsetup.enable_forwarding()
 
         self._write_deny_file()
         self._write_hosts_file()
@@ -128,20 +146,22 @@ class Router:
             log.info(f"Clients: internet {'allowed' if cfg.client_internet else 'blocked'}, "
                      f"LAN {'allowed' if cfg.client_lan else 'blocked'} "
                      f"(using {self.firewall.iptables})")
-            if cfg.ipv6:
+            if cfg.ipv6 or cfg.mode == "l2_bridge":
                 self.firewall6 = firewall.Firewall(firewall.ip6tables(self.firewall.iptables),
                                                    ipv6=True)
             self._apply_firewall()
 
-        self._write(self.paths["dnsmasq_conf"],
-                    dnsmasq.dnsmasq_conf(cfg, self.paths["leases"], self.paths["hosts"],
-                                         self.upstream, self.ipv6_internet))
-        self.dnsmasq = Process("dnsmasq", ["dnsmasq", "--keep-in-foreground",
-                                           f"--conf-file={self.paths['dnsmasq_conf']}"])
-        self.dnsmasq.start()
+        if cfg.mode != "l2_bridge":
+            self._write(self.paths["dnsmasq_conf"],
+                        dnsmasq.dnsmasq_conf(cfg, self.paths["leases"], self.paths["hosts"],
+                                             self.upstream, self.ipv6_internet))
+            self.dnsmasq = Process("dnsmasq", ["dnsmasq", "--keep-in-foreground",
+                                               f"--conf-file={self.paths['dnsmasq_conf']}"])
+            self.dnsmasq.start()
 
         self._write(self.paths["hostapd_conf"],
-                    hostapd.hostapd_conf(cfg, self.paths["ctrl_dir"], self.paths["deny"]))
+                    hostapd.hostapd_conf(cfg, self.paths["ctrl_dir"], self.paths["deny"],
+                                         lanbridge.BRIDGE if cfg.mode == "l2_bridge" else None))
         self.hostapd = Process("hostapd", ["hostapd", self.paths["hostapd_conf"]])
         for attempt in range(1, 4):
             self.hostapd.start()
@@ -156,7 +176,8 @@ class Router:
                 log.warning(f"{err}; retrying in 5 s")
                 self.hostapd.stop()
                 time.sleep(5)
-                netsetup.setup_address(cfg)
+                if cfg.mode != "l2_bridge":
+                    netsetup.setup_address(cfg)
 
         netsetup.add_address6(cfg)
         if cfg.mode == "bridge":
@@ -168,11 +189,47 @@ class Router:
                          daemon=True).start()
         self.started_at = time.time()
 
+    # l2_bridge mode
+
+    @staticmethod
+    def _wait_for_lan(timeout=30):
+        """The host's connection may still be coming up, e.g. at boot."""
+        deadline = time.monotonic() + timeout
+        while not netsetup.default_route_interface() and time.monotonic() < deadline:
+            time.sleep(1)
+
+    def _check_l2_bridge(self):
+        cfg = self.cfg
+        if not self.upstream:
+            raise config.ConfigError("l2_bridge mode: no upstream interface (no default route)")
+        lanbridge.check_upstream(self.upstream)
+        restricted = not (cfg.client_internet and cfg.client_lan) or \
+            self.store.internet_overrides(cfg.client_internet)
+        if restricted and not (lanbridge.bridge_filtered() and lanbridge.bridge_filtered(True)):
+            raise config.ConfigError(
+                "l2_bridge mode: this host doesn't filter bridged traffic (br_netfilter), so "
+                "client_internet, client_lan and the devices' internet setting can't block "
+                "anything: allow them all, or use router mode")
+
+    def _start_l2_bridge(self):
+        cfg = self.cfg
+        # For the page
+        cfg.address = netsetup.interface_address(self.upstream, netsetup.addresses())
+        cfg.lan_gateway = netsetup.default_gateway(self.upstream)
+        self._bridge = lanbridge.LanBridge(self.upstream, cfg.interface)
+        self._bridge.start()
+        self._snoop = snoop.Snoop(lanbridge.BRIDGE)
+        self._snoop.start(self.stopping)
+
     def _setup_ipv6(self):
         """Router mode: the clients' IPv6 network, the one in the options or
         a unique local one the app keeps. Turns cfg.ipv6 off where it can't work."""
         cfg = self.cfg
         if not cfg.ipv6:
+            return
+        if cfg.mode == "l2_bridge":
+            log.info("ipv6: not needed in l2_bridge mode, the devices get the LAN's own IPv6")
+            cfg.ipv6 = False
             return
         if cfg.mode == "bridge":
             log.warning("ipv6: only in router mode for now, the clients get IPv4 only")
@@ -218,6 +275,8 @@ class Router:
         # reboot: handing it back makes NetworkManager scan on it, which
         # keeps hostapd from starting right after (e.g. on a restart).
         netsetup.teardown_address(self.cfg.interface)
+        if self._bridge:
+            self._bridge.stop()
 
     @staticmethod
     def _write(path, text):
@@ -234,9 +293,11 @@ class Router:
 
     def _apply_firewall(self):
         overrides = self.store.internet_overrides(self.cfg.client_internet)
+        # In l2_bridge mode, the bridge's port towards the LAN
+        upstream = lanbridge.PORT if self.cfg.mode == "l2_bridge" else self.upstream
         for fw in (self.firewall, self.firewall6):
             if fw:
-                fw.apply(self.cfg, self.upstream, overrides)
+                fw.apply(self.cfg, upstream, overrides)
 
     # Running
 
@@ -273,14 +334,20 @@ class Router:
         except OSError as err:
             log.debug(f"hostapd control: {err}")
             stations = {}
-        try:
-            with open(self.paths["leases"]) as f:
-                leases = dnsmasq.parse_leases(f.read())
-        except OSError:
-            leases = {}
-        relayed, stale = relayed_clients(stations, leases, netsetup.neighbours(self.cfg.interface))
-        # Checked again by the kernel by the next poll
-        netsetup.nudge(stale)
+        relayed = {}
+        if self.cfg.mode == "l2_bridge":
+            self._bridge.set_clients(stations)
+            leases = self._snoop.leases({*stations, *self.store.clients})
+        else:
+            try:
+                with open(self.paths["leases"]) as f:
+                    leases = dnsmasq.parse_leases(f.read())
+            except OSError:
+                leases = {}
+            relayed, stale = relayed_clients(stations, leases,
+                                             netsetup.neighbours(self.cfg.interface))
+            # Checked again by the kernel by the next poll
+            netsetup.nudge(stale)
         ipv6 = netsetup.neighbours6(self.cfg.interface) if self.cfg.ipv6 else {}
         with self.lock:
             self._stations, self._leases, self._relayed = stations, leases, relayed
@@ -302,11 +369,13 @@ class Router:
             "ap": {
                 "ssid": cfg.ssid, "interface": cfg.interface, "band": cfg.band,
                 "channel": cfg.channel, "country": cfg.country, "hidden": cfg.hide_ssid,
-                "mode": cfg.mode, "address": str(cfg.address), "network": str(cfg.network),
+                "mode": cfg.mode,
+                "address": str(cfg.address) if cfg.address else None,
+                "network": str(cfg.network) if cfg.address else None,
                 "ipv6_network": str(cfg.ipv6_prefix) if cfg.ipv6 else None,
                 "ipv6_internet": self.ipv6_internet,
                 "gateway": str(cfg.gateway) if cfg.gateway else None,
-                "dhcp_range": [str(cfg.dhcp_start), str(cfg.dhcp_end)],
+                "dhcp_range": [str(cfg.dhcp_start), str(cfg.dhcp_end)] if cfg.dhcp_start else None,
                 "client_internet": cfg.client_internet, "client_lan": cfg.client_lan,
                 "client_isolation": cfg.client_isolation, "upstream": self.upstream,
                 "running": bool(self.hostapd and self.hostapd.running()),
@@ -325,6 +394,9 @@ class Router:
 
     def update_client(self, mac, changes):
         mac = normalize_mac(mac)
+        if self.cfg.mode == "l2_bridge" and changes.get("internet", "default") != "default" \
+                and not (lanbridge.bridge_filtered() and lanbridge.bridge_filtered(True)):
+            raise ValueError("this host doesn't filter bridged traffic: no internet setting per device")
         with self.lock:
             old_ip = self._leases.get(mac, {}).get("ip")
             changed = self.store.update(mac, changes, self.cfg)

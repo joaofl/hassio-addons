@@ -93,6 +93,8 @@ class ClientStore:
             addr = ipaddress.IPv4Address(ip)
         except ValueError:
             raise ValueError(f"'{ip}' is not an IPv4 address") from None
+        if cfg.mode == "l2_bridge":
+            raise ValueError("the LAN's DHCP server gives the addresses: reserve it there")
         if cfg.mode == "bridge":
             # Only the DHCP range is routed to the Wi-Fi
             if not cfg.dhcp_start <= addr <= cfg.dhcp_end:

@@ -13,8 +13,10 @@ longer has: see [moving from them](#moving-from-hassio-hotspot-or-linux-router).
 ## Features
 
 - An access point (WPA2) on 2.4 or 5 GHz, with DHCP and DNS for the devices.
-- **Two modes**: _router_, where the devices get a network of their own behind
-  Home Assistant, and _bridge_, where they join your LAN, with no double NAT.
+- **Three modes**: _router_, where the devices get a network of their own behind
+  Home Assistant; _l2_bridge_, a standard access point: the devices are on your LAN
+  and your router gives them their addresses; and _bridge_, where they join your
+  LAN without changing Home Assistant's own network connection.
 - **Internet and LAN access**, off by default: IoT devices can't phone home.
   Allow or block it for all devices, and override internet access per device.
   Your LAN can always reach the devices, e.g. to open their web page.
@@ -83,7 +85,8 @@ server.
   (`fc00::/7`).
 - The page lists each device's IPv6 addresses once it has used them.
 
-Bridge mode has no IPv6 yet: with `ipv6: true`, its devices get IPv4 only.
+Bridge mode has no IPv6 yet: with `ipv6: true`, its devices get IPv4 only. In
+l2_bridge mode the devices use your LAN's own IPv6, without this option.
 
 ### Bridge
 
@@ -113,6 +116,49 @@ consequences:
   names like `kitchen-lamp.lan`: your router does DNS.
 
 `client_internet` and `client_lan` work as in router mode.
+
+### L2 bridge
+
+The Wi-Fi and your LAN are one network, as with a standard access point:
+
+```yaml
+mode: l2_bridge
+client_lan: true
+client_internet: true
+```
+
+- Your router, or whatever DHCP server your LAN has, gives the devices their
+  addresses, with its reservations by MAC address. Fixed addresses work too.
+- Broadcasts, multicast (mDNS discovery) and IPv6 cross between the Wi-Fi and the LAN.
+- On the LAN, each device shows with its own MAC address.
+
+**Home Assistant must be connected with a cable**: a Wi-Fi connection can't be
+bridged.
+
+Home Assistant's own network connection and settings stay as they are: the app passes
+the devices' traffic on between the Wi-Fi and the Ethernet interface, with traffic
+control (`tc`) filters and a small internal bridge, `br-wifi`. They are gone when the
+app stops, and after a reboot.
+
+Things to know:
+
+- Coming from router mode, the devices get new addresses. Update what has the old ones:
+  integrations in Home Assistant, and devices set to reach it at `192.168.50.1`.
+- It needs traffic control features in Home Assistant's kernel. Home Assistant OS has
+  them on the Raspberry Pi 5; elsewhere, the app says so in its log if they are missing,
+  and stops. Router and bridge mode don't need them.
+- When Home Assistant runs in a virtual machine, its virtual network card must allow
+  other MAC addresses ("promiscuous mode" and "forged transmits" in VMware, for example).
+- When a device moves to another access point of your LAN without signing off, Home
+  Assistant itself may not reach it for up to 5 minutes.
+- `address`, `netmask`, `dhcp_start`, `dhcp_end`, `lease_hours`, `dns_servers`,
+  `dnsmasq_options` and `ipv6` are ignored: the app runs no DHCP or DNS server.
+- The page shows a device's address once it has seen it on the network, and has no
+  address reservation: reserve addresses on your router.
+- With `client_lan` off, the devices still reach your LAN's DHCP and DNS servers, and
+  their broadcasts and mDNS don't reach the LAN. For IPv6, LAN means unique local and
+  link-local addresses: devices of your LAN with a public IPv6 address count as
+  internet.
 
 ## Access control
 

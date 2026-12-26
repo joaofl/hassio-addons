@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.2.0] A real bridge to the LAN
+
+- New mode `l2_bridge` (#48): the Wi-Fi and the LAN become one network, as with a
+  standard access point. The devices get their addresses from the LAN's own DHCP
+  server, with its reservations, or have fixed ones; broadcasts, mDNS and IPv6
+  cross. It needs Home Assistant on the LAN with a cable.
+- Home Assistant's own connection and network settings stay as they are: the app
+  links the Wi-Fi to the Ethernet interface with traffic control (tc) filters,
+  which are gone when it stops, and after a reboot.
+- The internet and LAN settings, per device too, work in this mode. Address
+  reservations are the LAN's DHCP server's, so the page doesn't offer them.
+- The router and bridge modes stay as they were.
+
 ## [1.1.0] IPv6
 
 - IPv6 in router mode, with the new `ipv6` option (#45): router advertisements

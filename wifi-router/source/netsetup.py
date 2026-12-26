@@ -151,10 +151,14 @@ def interface_address(interface, host_addresses):
     return next((iface for name, iface in host_addresses if name == interface), None)
 
 
+def clear_address(interface):
+    run(["ip", "link", "set", interface, "down"])
+    run(["ip", "addr", "flush", "dev", interface])
+
+
 def setup_address(cfg):
     iface = cfg.interface
-    run(["ip", "link", "set", iface, "down"])
-    run(["ip", "addr", "flush", "dev", iface])
+    clear_address(iface)
     # Bridge mode: the host's LAN address, also on the Wi-Fi so dnsmasq serves
     # the LAN's network there, but without a route: the LAN stays on the
     # upstream interface, and only the DHCP range is routed to the Wi-Fi.
@@ -177,7 +181,7 @@ def add_address6(cfg):
     off (addr_gen_mode), and doesn't make one on an interface it leaves alone.
     Called again after hostapd (re)starts: taking the interface down drops
     IPv6 addresses."""
-    if not cfg.ipv6 or cfg.mode == "bridge":
+    if not cfg.ipv6 or cfg.mode != "router":
         return
     addresses = [str(cfg.address6)]
     try:

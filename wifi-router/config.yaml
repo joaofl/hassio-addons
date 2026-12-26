@@ -1,6 +1,6 @@
 ---
 name: Wi-Fi Router
-version: 1.1.0
+version: 1.2.0
 slug: wifi-router
 description: >-
   Wi-Fi access point for your IoT devices, with DHCP, internet and LAN control per
@@ -56,7 +56,7 @@ schema:
   channel: int(0,177)
   country: match(^([A-Za-z]{2})?$)?
   hide_ssid: bool
-  mode: list(router|bridge)
+  mode: list(router|bridge|l2_bridge)
   address: str
   netmask: str
   dhcp_start: str?

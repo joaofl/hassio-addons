@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-MODES = ("router", "bridge")
+MODES = ("router", "bridge", "l2_bridge")
 BANDS = ("2.4", "5")
 DEFAULT_CHANNEL = {"2.4": 6, "5": 36}
 
@@ -35,7 +35,7 @@ class Config:
     client_lan: bool = False
     # "" = the interface of the default route
     upstream_interface: str = ""
-    # Bridge mode: the LAN's router, found when starting
+    # The bridge modes: the LAN's router, found when starting
     lan_gateway: ipaddress.IPv4Address = None
     # IPv6 (router mode): the clients' /64, None until the app picks a ULA one
     ipv6: bool = False
@@ -51,8 +51,8 @@ class Config:
 
     @property
     def gateway(self):
-        """The clients' gateway: the host, or in bridge mode the LAN's router."""
-        return self.lan_gateway if self.mode == "bridge" else self.address.ip
+        """The clients' gateway: the host, or in the bridge modes the LAN's router."""
+        return self.address.ip if self.mode == "router" else self.lan_gateway
 
     @property
     def address6(self):
@@ -143,6 +143,9 @@ def parse(options):
         start, end = _bridge_range(options)
         # The real address, the host's on the LAN, is known when starting: see bridge_to
         iface = ipaddress.IPv4Interface(start)
+    elif mode == "l2_bridge":
+        # The LAN's own DHCP server gives the addresses; the host's is known when starting
+        iface = start = end = None
     else:
         iface, start, end = _router_network(options)
 

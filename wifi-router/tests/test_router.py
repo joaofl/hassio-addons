@@ -16,8 +16,10 @@ import config  # noqa: E402
 import dnsmasq  # noqa: E402
 import firewall  # noqa: E402
 import hostapd  # noqa: E402
+import lanbridge  # noqa: E402
 import mqtt_ha  # noqa: E402
 import netsetup  # noqa: E402
+import snoop  # noqa: E402
 import web  # noqa: E402
 import clients  # noqa: E402
 from clients import ClientStore  # noqa: E402
@@ -282,6 +284,123 @@ class TestBridge(unittest.TestCase):
             self.assertIsNone(netsetup.default_gateway("wlan0"))
         self.assertEqual(netsetup.interface_address("end0", [("wlan0", None), ("end0", self.LAN)]),
                          self.LAN)
+
+
+class TestL2Bridge(unittest.TestCase):
+    """Issue #48."""
+
+    def test_config(self):
+        c = cfg(mode="l2_bridge")
+        self.assertEqual((c.address, c.dhcp_start, c.dhcp_end, c.gateway), (None,) * 4)
+
+    def test_hostapd(self):
+        conf = hostapd.hostapd_conf(cfg(mode="l2_bridge"), "/c", "/d", lanbridge.BRIDGE)
+        self.assertIn("bridge=br-wifi", conf.splitlines())
+
+    def test_no_reservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = ClientStore(os.path.join(d, "clients.json"))
+            with self.assertRaisesRegex(ValueError, "reserve it there"):
+                store.update("aa:bb:cc:dd:ee:ff", {"reserved_ip": "10.0.0.9"}, cfg(mode="l2_bridge"))
+
+    def test_firewall(self):
+        mac = "aa:bb:cc:dd:ee:ff"
+        c = cfg(mode="l2_bridge")
+        self.assertEqual(firewall.nat_rules(c, "end0"), [])
+        for ipv6, lan, dhcp in ((False, "10.0.0.0/8", "67"), (True, "fe80::/10", "547")):
+            rules = [" ".join(r) for r in firewall.bridged_rules(c, "end0", {mac: True}, ipv6)]
+            out = "-m physdev --physdev-is-bridged --physdev-in wlan0 --physdev-out end0"
+            self.assertEqual(rules[0], "-m physdev --physdev-is-bridged --physdev-in end0 "
+                                       "--physdev-out wlan0 -j ACCEPT")
+            order = [rules.index(f"{out} {r}") for r in (
+                f"-p udp --dport {dhcp} -j ACCEPT", f"-d {lan} -p udp --dport 53 -j ACCEPT",
+                f"-d {lan} -j DROP", f"-m mac --mac-source {mac} -j ACCEPT", "-j DROP")]
+            self.assertEqual(order, sorted(order))
+            self.assertEqual(order[-1], len(rules) - 1)
+
+    def test_upstream_must_be_wired(self):
+        with unittest.mock.patch.object(netsetup, "wifi_interfaces", return_value=["wlan0"]):
+            with self.assertRaisesRegex(ConfigError, "cable"):
+                lanbridge.check_upstream("wlan0")
+
+    def test_filters(self):
+        filters = [" ".join(f) for f in lanbridge.host_filters("end0", "wlan0", "aa:aa:aa:aa:aa:aa")]
+        # What was passed on already comes first, or it would go around
+        for direction in ("ingress", "egress"):
+            first = next(f for f in filters if f"dev end0 {direction}" in f)
+            self.assertIn("pref 1 handle 0x5752 fw", first)
+        # Everything sent to the Ethernet interface is marked
+        for f in filters:
+            if "redirect dev end0" in f or "mirror dev end0" in f:
+                self.assertIn("mark 0x5752", f)
+
+    def _bridge(self, fail=None):
+        calls = []
+
+        def run(args, check=False):
+            line = " ".join(args)
+            calls.append(line)
+            if fail and fail in line:
+                raise RuntimeError(f"{line}: failed")
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+        self.enterContext(unittest.mock.patch.object(netsetup, "run", run))
+        self.enterContext(unittest.mock.patch.object(
+            lanbridge, "_sysfs", lambda i, n: "aa:aa:aa:aa:aa:aa"))
+        return lanbridge.LanBridge("end0", "wlan0"), calls
+
+    def test_undone_when_it_fails(self):
+        bridge, calls = self._bridge(fail="matchall")
+        with self.assertRaisesRegex(RuntimeError, "kernel may lack"):
+            bridge.start()
+        for undo in ("tc qdisc del dev end0 clsact", "ip link del wr-up", "ip link del br-wifi"):
+            self.assertIn(undo, calls)
+
+    def test_clean_up_of_a_start_cut_short(self):
+        # Killed right after the bridge was made: no uplink, no filters yet
+        bridge, calls = self._bridge()
+        with unittest.mock.patch.object(os, "listdir", return_value=["end0", "wlan0", "br-wifi"]), \
+                self.assertLogs(level="INFO"):
+            lanbridge.clean_up("wlan0")
+        self.assertIn("ip link del br-wifi", calls)
+        self.assertNotIn("tc qdisc del dev end0 clsact", calls)
+        del calls[:]
+        with unittest.mock.patch.object(os, "listdir", return_value=["end0", "wlan0"]):
+            lanbridge.clean_up("wlan0")
+        self.assertEqual(calls, [])
+
+    def test_start_stop_and_clients(self):
+        bridge, calls = self._bridge()
+        bridge.start()
+        self.assertIn("ip link set end0 promisc on", calls)
+        # The host's own interface is never taken down, moved or readdressed
+        self.assertFalse([c for c in calls if c.startswith("ip") and " end0" in c and "promisc" not in c])
+        del calls[:]
+        bridge.set_clients(["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"])
+        self.assertEqual(len(calls), 2)
+        bridge.set_clients(["aa:bb:cc:dd:ee:02"])
+        self.assertIn("filter del dev end0 egress", calls[-1])
+        bridge.set_clients(["aa:bb:cc:dd:ee:02"])
+        self.assertEqual(len(calls), 3)
+        bridge.stop()
+        self.assertIn("ip link set end0 promisc off", calls)
+
+    def test_snoop(self):
+        mac = bytes.fromhex("aabbccddeeff")
+        arp = b"\xff" * 6 + mac + b"\x08\x06" + b"\x00\x01\x08\x00\x06\x04\x00\x01" + mac
+        probe = arp + bytes(4) + bytes(6) + bytes([10, 0, 0, 7])
+        self.assertIsNone(snoop.parse(probe))
+        self.assertIsNone(snoop.parse(arp))
+        s = snoop.Snoop("lo")
+        s.add(snoop.parse(arp + bytes([10, 0, 0, 7]) + bytes(10)))
+        dhcp = b"\x01\x01\x06\x00" + bytes(24) + mac + bytes(202) + snoop.DHCP_MAGIC + \
+            b"\x35\x01\x01\x00\x0c\x04lamp\xff"
+        s.add(snoop.parse(b"\xff" * 6 + mac + b"\x08\x00\x45" + bytes(19) + bytes(8) + dhcp))
+        self.assertEqual(s.leases(["aa:bb:cc:dd:ee:ff", "00:00:00:00:00:01"]),
+                         {"aa:bb:cc:dd:ee:ff": {"ip": "10.0.0.7", "hostname": "lamp", "expiry": None}})
+        # Cut short or malformed: no exception
+        frame = b"\xff" * 6 + mac + b"\x08\x00\x45" + bytes(27) + dhcp
+        for n in range(len(frame)):
+            snoop.parse(frame[:n])
 
 
 class TestIPv6(unittest.TestCase):

@@ -31,8 +31,10 @@ configuration:
     name: Mode
     description: >-
       router: the devices get a network of their own, behind Home Assistant (NAT). bridge:
-      they join your LAN and get addresses of it (set the first and last DHCP address to a
-      range your router doesn't give out). See the documentation.
+      they join your LAN and get addresses of it from this app (set the first and last DHCP address to a
+      range your router doesn't give out). l2_bridge: the Wi-Fi and the LAN are one network,
+      as with a standard access point: your router gives the addresses, and broadcasts and
+      mDNS cross; Home Assistant must be connected with a cable. See the documentation.
   address:
     name: Address
     description: >-

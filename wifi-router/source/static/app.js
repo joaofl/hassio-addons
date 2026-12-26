@@ -81,8 +81,8 @@ function render() {
   const meta = $("meta");
   meta.replaceChildren(
     el("span", { text: `${ap.interface} · ${ap.band} GHz · channel ${ap.channel}` }),
-    el("span", { text: ap.mode === "bridge" ? `bridged to ${ap.network} on ${ap.upstream}` : ap.address }),
-    el("span", { text: `DHCP ${ap.dhcp_range[0]} – ${ap.dhcp_range[1]}` }),
+    el("span", { text: ap.mode !== "router" ? `bridged to ${ap.network} on ${ap.upstream}` : ap.address }),
+    el("span", { text: ap.dhcp_range ? `DHCP ${ap.dhcp_range[0]} – ${ap.dhcp_range[1]}` : "DHCP from the LAN" }),
     ap.ipv6_network ? el("span", { class: "mono", text: ap.ipv6_network }) : null,
     ap.started_at ? el("span", { text: `up ${duration(state.now - ap.started_at)}` }) : null,
   );
@@ -140,7 +140,7 @@ function row(c) {
   internet.value = c.internet;
 
   const actions = el("td", { class: "actions" },
-    iconButton("edit", "Rename or reserve an address", () => openEdit(c)),
+    iconButton("edit", state.ap.dhcp_range ? "Rename or reserve an address" : "Rename", () => openEdit(c)),
     c.online && !c.via && !c.blocked ? iconButton("kick", "Disconnect (it may reconnect)", () => kick(c)) : null,
     c.blocked
       ? iconButton("unblock", "Unblock", () => update(c, { blocked: false }))
@@ -239,8 +239,13 @@ function openEdit(c) {
   form.reserved_ip.value = c.reserved_ip || "";
   $("edit-mac").textContent = `${c.mac}${c.ip ? " · " + c.ip : ""}`;
   $("use-current").hidden = !c.ip;
-  const within = state.ap.mode === "bridge" ? `${state.ap.dhcp_range[0]} – ${state.ap.dhcp_range[1]}` : state.ap.address;
-  $("edit-hint").textContent = `Within ${within}. A connected device reconnects to get its new address.`;
+  // l2_bridge mode: the LAN's DHCP server has the reservations
+  const reservable = Boolean(state.ap.dhcp_range);
+  $("reserve").hidden = !reservable;
+  const within = state.ap.mode === "bridge" ? state.ap.dhcp_range.join(" – ") : state.ap.address;
+  $("edit-hint").textContent = reservable
+    ? `Within ${within}. A connected device reconnects to get its new address.`
+    : "Your LAN's DHCP server gives the addresses: reserve this device's there, for its MAC address.";
   $("edit-error").hidden = true;
   $("edit").returnValue = "";
   $("edit").showModal();
@@ -254,7 +259,9 @@ $("edit-form").addEventListener("submit", async (event) => {
   if (event.submitter && event.submitter.value !== "save") return;
   event.preventDefault();
   const form = event.target;
-  const result = await update(editing, { name: form.device_name.value, reserved_ip: form.reserved_ip.value });
+  const changes = { name: form.device_name.value };
+  if (state.ap.dhcp_range) changes.reserved_ip = form.reserved_ip.value;
+  const result = await update(editing, changes);
   if (result === true) {
     $("edit").close();
   } else {
