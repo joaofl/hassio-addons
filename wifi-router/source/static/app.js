@@ -160,7 +160,9 @@ function row(c) {
       : c.online ? signalBars(c.signal) : null),
     el("td", { class: "num", "data-label": c.online ? "Connected" : "", text: connected }),
     el("td", { class: "num", "data-label": c.online ? "Traffic" : "", text: traffic }),
-    el("td", {}, internet),
+    el("td", {}, internet, c.internet_applied === false
+      ? el("span", { class: "tag bad", title: "This host could not apply it, see the app's log: the device has the default access", text: "not applied" })
+      : null),
     actions);
 }
 

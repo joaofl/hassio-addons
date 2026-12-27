@@ -15,6 +15,7 @@ import hostapd
 import lanbridge
 import netsetup
 import snoop
+import tcx
 from clients import ClientStore, normalize_mac, relayed_clients
 
 log = logging.getLogger(__name__)
@@ -86,6 +87,10 @@ class Router:
         self.ctrl = hostapd.HostapdControl(f"{self.paths['ctrl_dir']}/{cfg.interface}")
         self.started_at = None
         self.error = None
+        # The devices whose own internet setting couldn't be applied
+        self._not_applied = set()
+        # Marks for iptables, where it can't match MAC addresses
+        self._marks = None
         # Bridge mode: {interface: proxy_arp value before}
         self._proxy_arp = {}
         # l2_bridge mode: the link to the LAN, and what is learnt of the
@@ -149,7 +154,13 @@ class Router:
             if cfg.ipv6 or cfg.mode == "l2_bridge":
                 self.firewall6 = firewall.Firewall(firewall.ip6tables(self.firewall.iptables),
                                                    ipv6=True)
-            self._apply_firewall()
+            matches_mac = [fw.probe() for fw in (self.firewall, self.firewall6) if fw]
+            if cfg.mode != "l2_bridge" and not all(matches_mac):
+                self._start_marks()
+            failed = self._apply_firewall()
+            if failed:
+                log.error("Their internet setting could not be applied, they have the default "
+                          f"access: {', '.join(sorted(failed))}")
 
         if cfg.mode != "l2_bridge":
             self._write(self.paths["dnsmasq_conf"],
@@ -188,6 +199,18 @@ class Router:
         threading.Thread(target=self.ctrl.listen, args=(self._event, self.stopping),
                          daemon=True).start()
         self.started_at = time.time()
+
+    def _start_marks(self):
+        self._marks = tcx.InternetMarks(self.cfg.interface)
+        try:
+            self._marks.start()
+            log.info("The devices' internet setting uses BPF: this host's iptables can't match "
+                     "MAC addresses")
+        except RuntimeError as err:
+            self._marks.stop()
+            self._marks = None
+            log.warning("This host's iptables can't match MAC addresses, and marking the "
+                        f"devices' traffic failed ({err}): no internet setting per device")
 
     # l2_bridge mode
 
@@ -275,6 +298,8 @@ class Router:
         # reboot: handing it back makes NetworkManager scan on it, which
         # keeps hostapd from starting right after (e.g. on a restart).
         netsetup.teardown_address(self.cfg.interface)
+        if self._marks:
+            self._marks.stop()
         if self._bridge:
             self._bridge.stop()
 
@@ -292,17 +317,27 @@ class Router:
         self._write(self.paths["hosts"], dnsmasq.hosts_file(self.store.clients))
 
     def _apply_firewall(self):
+        """Returns the devices whose own internet setting couldn't be applied."""
         overrides = self.store.internet_overrides(self.cfg.client_internet)
-        upstream, marks_on = self.upstream, None
+        upstream, marks, marks_on = self.upstream, self._marks, self.cfg.interface
         if self.cfg.mode == "l2_bridge":
             # The bridge's port towards the LAN
-            upstream = lanbridge.PORT
-            self._bridge.filters.set_internet(overrides)
-            if self._bridge.filters.marks:
-                marks_on = lanbridge.BRIDGE
-        for fw in (self.firewall, self.firewall6):
-            if fw:
-                fw.apply(self.cfg, upstream, overrides, marks_on)
+            upstream, marks_on = lanbridge.PORT, lanbridge.BRIDGE
+            marks = self._bridge.filters if self._bridge.filters.marks else None
+        not_applied = set()
+        if marks:
+            try:
+                marks.set_internet(overrides)
+            except RuntimeError as err:
+                log.warning(f"Marking the devices' traffic failed: {err}")
+                not_applied = set(overrides)
+        failed = [rule for fw in (self.firewall, self.firewall6) if fw
+                  for rule in fw.apply(self.cfg, upstream, overrides, marks_on if marks else None)]
+        others = [rule for rule in failed if not firewall.is_own_internet(rule)]
+        self.error = ("Some firewall rules could not be applied, so the internet and LAN "
+                      "settings may not work: see the app's log") if others else None
+        self._not_applied = not_applied | firewall.devices_of(failed, overrides)
+        return self._not_applied
 
     # Running
 
@@ -362,7 +397,8 @@ class Router:
 
     def clients(self):
         with self.lock:
-            return self.store.merged(self._stations, self._leases, self._relayed, self._ipv6)
+            clients = self.store.merged(self._stations, self._leases, self._relayed, self._ipv6)
+            return [{**c, "internet_applied": c["mac"] not in self._not_applied} for c in clients]
 
     def state(self):
         cfg = self.cfg
@@ -403,6 +439,7 @@ class Router:
                 and not (lanbridge.bridge_filtered() and lanbridge.bridge_filtered(True)):
             raise ValueError("this host doesn't filter bridged traffic: no internet setting per device")
         with self.lock:
+            old_internet = self.store.get(mac)["internet"]
             old_ip = self._leases.get(mac, {}).get("ip")
             changed = self.store.update(mac, changes, self.cfg)
             if "blocked" in changed:
@@ -422,8 +459,11 @@ class Router:
                     # Reconnecting makes it ask for an address again, and get the new one
                     log.info(f"Reconnecting {mac} to give it {new_ip}")
                     self.ctrl.deauthenticate(mac)
-            if "internet" in changed:
+            if "internet" in changed and mac in self._apply_firewall():
+                self.store.update(mac, {"internet": old_internet}, self.cfg)
                 self._apply_firewall()
+                raise ValueError("the internet setting could not be applied on this host, so it "
+                                 "was not changed: see the app's log")
         self.on_change()
         return changed
 

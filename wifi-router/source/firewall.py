@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 FORWARD_CHAIN = "WIFI-ROUTER"
 NAT_CHAIN = "WIFI-ROUTER-NAT"
+TEST_CHAIN = "WIFI-ROUTER-TEST"
 # Destinations taken as LAN rather than internet
 PRIVATE_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
                     "169.254.0.0/16")
@@ -28,19 +29,21 @@ PRIVATE_NETWORKS6 = ("fc00::/7",)
 # link-local traffic reach the LAN too
 BRIDGED_NETWORKS = (*PRIVATE_NETWORKS, "224.0.0.0/4", "255.255.255.255/32")
 BRIDGED_NETWORKS6 = (*PRIVATE_NETWORKS6, "fe80::/10", "ff00::/8")
-# On what the bridge forwards, where the BPF programs of tcx.py mark it: from
-# the LAN, and from a device whose internet access is the default, or its own
+# Where the BPF programs of tcx.py mark the frames: from the LAN, and from a
+# device whose internet access is the default, or its own. In the modes that
+# route, only the last two
 MARK_LAN = 0x5750
 MARK_WIFI, MARK_WIFI_ALLOWED, MARK_WIFI_DENIED = 0x5760, 0x5761, 0x5762
 MARK_WIFI_ANY = f"{MARK_WIFI:#x}/0xfff0"
 
 
-def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
+def forward_rules(cfg, upstream, internet_overrides, ipv6=False, marks_on=None):
     """The rules of FORWARD_CHAIN, as iptables (or with ipv6, ip6tables)
     argument lists.
 
     internet_overrides: {mac: True/False} for clients whose internet access
-    differs from cfg.client_internet."""
+    differs from cfg.client_internet. Matched by MAC address, or with marks_on,
+    the Wi-Fi interface, by the marks of tcx.InternetMarks."""
     ap = cfg.interface
     reject = ["-j", "REJECT", "--reject-with",
               "icmp6-port-unreachable" if ipv6 else "icmp-port-unreachable"]
@@ -60,9 +63,15 @@ def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
     for net in private:
         rules.append(["-i", ap, "-o", upstream, "-d", net] + (["-j", "ACCEPT"] if cfg.client_lan else reject))
     # The internet: per client, then the default
-    for mac, allowed in sorted(internet_overrides.items()):
-        rules.append(["-i", ap, "-o", upstream, "-m", "mac", "--mac-source", mac]
-                     + (["-j", "ACCEPT"] if allowed else reject))
+    if marks_on:
+        own_internet = [(["-m", "mark", "--mark", f"{mark:#x}"], allowed)
+                        for mark, allowed in ((MARK_WIFI_ALLOWED, True), (MARK_WIFI_DENIED, False))
+                        if allowed in internet_overrides.values()]
+    else:
+        own_internet = [(["-m", "mac", "--mac-source", mac], allowed)
+                        for mac, allowed in sorted(internet_overrides.items())]
+    for match, allowed in own_internet:
+        rules.append(["-i", ap, "-o", upstream, *match] + (["-j", "ACCEPT"] if allowed else reject))
     rules.append(["-i", ap, "-o", upstream] + (["-j", "ACCEPT"] if cfg.client_internet else reject))
     return rules
 
@@ -109,6 +118,24 @@ def bridged_rules(cfg, upstream, internet_overrides, ipv6=False, marks_on=None):
     return rules
 
 
+def is_own_internet(rule):
+    """Whether the rule is for the devices' own internet setting."""
+    return "--mac-source" in rule or \
+        bool({f"{MARK_WIFI_ALLOWED:#x}", f"{MARK_WIFI_DENIED:#x}"} & set(rule))
+
+
+def devices_of(rules, internet_overrides):
+    """The devices whose own internet setting these rules are for."""
+    devices = set()
+    for rule in rules:
+        if "--mac-source" in rule:
+            devices.add(rule[rule.index("--mac-source") + 1])
+        for mark, allowed in ((MARK_WIFI_ALLOWED, True), (MARK_WIFI_DENIED, False)):
+            if f"{mark:#x}" in rule:
+                devices |= {mac for mac, a in internet_overrides.items() if a == allowed}
+    return devices
+
+
 def nat_rules(cfg, upstream, ipv6=False):
     """The rules of NAT_CHAIN: the clients' traffic leaves with the host's
     address. None in the bridge modes: the clients have LAN addresses. For IPv6,
@@ -126,6 +153,8 @@ class Firewall:
     def __init__(self, iptables="iptables", run=None, ipv6=False):
         self.iptables = iptables
         self.ipv6 = ipv6
+        # Whether the kernel can answer that something is blocked: see probe
+        self.reject = True
         self._run = run or self._subprocess
 
     @staticmethod
@@ -139,22 +168,42 @@ class Firewall:
         return ok
 
     def _chain(self, table, chain, parent, rules):
-        """Create or flush chain, fill it, and jump to it from the top of parent."""
+        """Create or flush chain, fill it, and jump to it from the top of
+        parent. Returns the rules that failed."""
         if not self._ipt("-t", table, "-N", chain, check=False):
             self._ipt("-t", table, "-F", chain)
-        for rule in rules:
-            self._ipt("-t", table, "-A", chain, *rule)
-        if not self._ipt("-t", table, "-C", parent, "-j", chain, check=False):
-            self._ipt("-t", table, "-I", parent, "1", "-j", chain)
+        failed = [rule for rule in rules if not self._ipt("-t", table, "-A", chain, *rule)]
+        if not self._ipt("-t", table, "-C", parent, "-j", chain, check=False) and \
+                not self._ipt("-t", table, "-I", parent, "1", "-j", chain) and rules:
+            failed.append(["-j", chain])
+        return failed
+
+    def _supports(self, *rule):
+        """Whether the kernel takes this rule, tried in a chain of its own."""
+        self._ipt("-t", "filter", "-N", TEST_CHAIN, check=False)
+        ok = self._ipt("-t", "filter", "-A", TEST_CHAIN, *rule, check=False)
+        self._ipt("-t", "filter", "-F", TEST_CHAIN, check=False)
+        self._ipt("-t", "filter", "-X", TEST_CHAIN, check=False)
+        return ok
+
+    def probe(self):
+        """What Home Assistant OS's kernel for PCs has no modules for: matching
+        MAC addresses, which it returns, and REJECT, replaced by DROP."""
+        if not self._supports("-j", "REJECT"):
+            self.reject = False
+            log.info(f"{self.iptables}: no REJECT on this host, what is blocked gets no answer")
+        return self._supports("-m", "mac", "--mac-source", "02:00:00:00:00:01", "-j", "RETURN")
 
     def apply(self, cfg, upstream, internet_overrides, marks_on=None):
-        """marks_on: see bridged_rules."""
-        if cfg.mode == "l2_bridge":
-            rules = bridged_rules(cfg, upstream, internet_overrides, self.ipv6, marks_on)
-        else:
-            rules = forward_rules(cfg, upstream, internet_overrides, self.ipv6)
-        self._chain("filter", FORWARD_CHAIN, "FORWARD", rules)
-        self._chain("nat", NAT_CHAIN, "POSTROUTING", nat_rules(cfg, upstream, self.ipv6))
+        """marks_on: see bridged_rules and forward_rules. Returns the rules
+        that failed."""
+        rules = (bridged_rules if cfg.mode == "l2_bridge" else forward_rules)(
+            cfg, upstream, internet_overrides, self.ipv6, marks_on)
+        if not self.reject:
+            rules = [rule[:rule.index("REJECT")] + ["DROP"] if "REJECT" in rule else rule
+                     for rule in rules]
+        return self._chain("filter", FORWARD_CHAIN, "FORWARD", rules) \
+            + self._chain("nat", NAT_CHAIN, "POSTROUTING", nat_rules(cfg, upstream, self.ipv6))
 
     def remove(self):
         for table, chain, parent in (("filter", FORWARD_CHAIN, "FORWARD"),

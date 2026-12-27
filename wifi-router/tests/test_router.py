@@ -19,6 +19,7 @@ import hostapd  # noqa: E402
 import lanbridge  # noqa: E402
 import mqtt_ha  # noqa: E402
 import netsetup  # noqa: E402
+import router  # noqa: E402
 import snoop  # noqa: E402
 import tcx  # noqa: E402
 import web  # noqa: E402
@@ -173,6 +174,53 @@ class TestFirewall(unittest.TestCase):
         # The LAN rules come before the per-client ones, which come before the default
         self.assertLess(rules.index(lan[-1]), rules.index(per_client[0]))
 
+    def test_overrides_by_marks(self):
+        # Home Assistant OS on a PC: iptables has no mac match
+        for ipv6 in (False, True):
+            rules = firewall.forward_rules(
+                cfg(client_internet=True), "end0",
+                {"aa:00:00:00:00:01": False, "aa:00:00:00:00:02": False}, ipv6, "wlan0")
+            self.assertFalse([r for r in rules if "mac" in r])
+            own = [r for r in rules if "mark" in r]
+            self.assertEqual([r[:8] + r[8:10] for r in own],
+                             [["-i", "wlan0", "-o", "end0", "-m", "mark", "--mark", "0x5762",
+                               "-j", "REJECT"]])
+            self.assertEqual(rules.index(own[0]), len(rules) - 2)
+            rules = firewall.forward_rules(cfg(), "end0", {"aa:00:00:00:00:01": True}, ipv6, "wlan0")
+            self.assertEqual(rules[-2][5:], ["mark", "--mark", "0x5761", "-j", "ACCEPT"])
+
+    def test_failed_rules(self):
+        fw = firewall.Firewall("iptables-nft", lambda args: "mac" not in args)
+        self.assertFalse(fw.probe())
+        self.assertTrue(fw.reject)
+        mac = "aa:00:00:00:00:01"
+        with self.assertLogs(level="WARNING"):
+            failed = fw.apply(cfg(client_internet=True), "end0", {mac: False})
+        self.assertEqual(len(failed), 1)
+        self.assertTrue(firewall.is_own_internet(failed[0]))
+        self.assertEqual(firewall.devices_of(failed, {mac: False}), {mac})
+        # By mark: all the devices with that setting
+        by_mark = firewall.forward_rules(cfg(client_internet=True), "end0", {mac: False}, False, "wlan0")
+        self.assertEqual(firewall.devices_of(by_mark, {mac: False, "aa:00:00:00:00:02": True}), {mac})
+        self.assertTrue(firewall.Firewall("iptables-nft", lambda args: True).probe())
+
+    def test_no_reject(self):
+        # Home Assistant OS on a PC: blocked devices had access instead
+        calls = []
+
+        def run(args):
+            calls.append(args)
+            return "REJECT" not in args
+        for ipv6 in (False, True):
+            fw = firewall.Firewall("iptables-nft", run, ipv6=ipv6)
+            fw.probe()
+            del calls[:]
+            options = {"ipv6": True, "ipv6_prefix": "fd12::/64"} if ipv6 else {}
+            self.assertEqual(fw.apply(cfg(**options), "end0", {}), [])
+            self.assertFalse([c for c in calls if "REJECT" in c or "--reject-with" in c])
+            to_lan = [c for c in calls if "-d" in c]
+            self.assertTrue(to_lan and all(c[-2:] == ["-j", "DROP"] for c in to_lan))
+
     def test_lan(self):
         rules = firewall.forward_rules(cfg(client_lan=True), "end0", {})
         self.assertIn(["-i", "end0", "-o", "wlan0", "-s", "10.0.0.0/8", "-j", "ACCEPT"], rules)
@@ -215,6 +263,84 @@ class TestFirewall(unittest.TestCase):
             lambda a: R(0, "-A FORWARD -j DOCKER-USER") if a[0] == "iptables-legacy" else R(0, "")),
             "iptables-legacy")
         self.assertEqual(firewall.detect_iptables(lambda a: R(0, "-A FORWARD -j DOCKER-USER")), "iptables-nft")
+
+
+class TestInternetPerDevice(unittest.TestCase):
+    """The page must not show a setting that isn't in place."""
+    MAC = "aa:00:00:00:00:01"
+
+    def _router(self, broken, marks=None, **options):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        r = router.Router(cfg(client_internet=True, ipv6=True, ipv6_prefix="fd12::/64", **options),
+                          data_dir=d, run_dir=d)
+        r.upstream = "end0"
+        self.calls = []
+
+        def run(args):
+            self.calls.append(args)
+            return not any(b in args for b in broken)
+        r.firewall = firewall.Firewall("iptables-nft", run)
+        r.firewall6 = firewall.Firewall("ip6tables-nft", run, ipv6=True)
+        r._marks = marks
+        r._apply_firewall()
+        return r
+
+    def _client(self, r):
+        return next(c for c in r.clients() if c["mac"] == self.MAC)
+
+    def test_applied(self):
+        r = self._router(())
+        self.assertEqual(r.update_client(self.MAC, {"internet": "deny"}), ["internet"])
+        self.assertEqual((self._client(r)["internet"], self._client(r)["internet_applied"]), ("deny", True))
+        self.assertIsNone(r.error)
+
+    def test_refused_when_it_fails(self):
+        r = self._router(("mac",))
+        with self.assertLogs(level="WARNING"), self.assertRaisesRegex(ValueError, "could not be applied"):
+            r.update_client(self.MAC, {"internet": "deny", "name": "Lamp"})
+        c = self._client(r)
+        self.assertEqual((c["internet"], c["internet_applied"], c["name"]), ("default", True, "Lamp"))
+
+    def test_only_ipv6_fails(self):
+        r = self._router(())
+        r.firewall6._run = lambda args: "mac" not in args
+        with self.assertLogs(level="WARNING"), self.assertRaises(ValueError):
+            r.update_client(self.MAC, {"internet": "deny"})
+
+    def test_saved_setting_that_fails(self):
+        r = self._router(("mac",))
+        r.store.update(self.MAC, {"internet": "deny"}, r.cfg)
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(r._apply_firewall(), {self.MAC})
+        self.assertFalse(self._client(r)["internet_applied"])
+        self.assertIsNone(r.error)
+
+    def test_marks(self):
+        marks = unittest.mock.Mock()
+        r = self._router(("mac",), marks)
+        r.update_client(self.MAC, {"internet": "deny"})
+        marks.set_internet.assert_called_with({self.MAC: False})
+        for command in ("iptables-nft", "ip6tables-nft"):
+            self.assertTrue([c for c in self.calls if c[0] == command and "0x5762" in c])
+        # Marking fails, e.g. no more room for devices
+        marks.set_internet.side_effect = lambda o: (_ for _ in ()).throw(RuntimeError("full")) if o else None
+        r.update_client(self.MAC, {"internet": "default"})
+        with self.assertLogs(level="WARNING"), self.assertRaises(ValueError):
+            r.update_client(self.MAC, {"internet": "deny"})
+        self.assertEqual(self._client(r)["internet"], "default")
+
+    def test_other_rules_that_fail(self):
+        with self.assertLogs(level="WARNING"):
+            r = self._router(("conntrack",))
+        self.assertIn("firewall rules", r.error)
+
+    def test_marks_start(self):
+        r = self._router(())
+        with unittest.mock.patch.object(tcx, "_bpf", side_effect=OSError(1, "no")), \
+                self.assertLogs(level="WARNING") as logs:
+            r._start_marks()
+        self.assertIsNone(r._marks)
+        self.assertIn("no internet setting per device", logs.output[0])
 
 
 class TestNetsetup(unittest.TestCase):

@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.2.2] Blocking works on PCs
+
+Fixes for Home Assistant OS on PCs (generic-x86-64), whose kernel lacks some
+iptables features. Router and bridge mode were affected:
+
+- `client_lan: false` had no effect with `client_internet: true`: the devices could
+  reach the LAN. What is blocked is now dropped where the kernel can't reject it.
+- The internet setting per device, on the page, had no effect. It now uses a small
+  BPF program there, for IPv4 and IPv6.
+
+On all hosts:
+
+- The page refuses an internet setting that can't be applied, marks a saved one
+  that isn't in place as "not applied", and says so when other firewall rules fail.
+
 ## [1.2.1] l2_bridge mode on PCs
 
 - l2_bridge mode starts on Home Assistant OS for PCs (generic-x86-64), where it

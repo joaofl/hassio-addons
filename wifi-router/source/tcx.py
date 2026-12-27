@@ -1,11 +1,12 @@
-"""l2_bridge mode without tc: the same filters as lanbridge.TcFilters, as small
-BPF programs.
+"""What the kernel of Home Assistant OS on PCs has no modules for, as small BPF
+programs: the filters of l2_bridge mode, as lanbridge.TcFilters, and in the other
+modes, marks on the frames of the devices that have their own internet setting.
 
 Home Assistant OS has the kernel's traffic control modules (clsact, flower,
 mirred, ..) on Raspberry Pis, but not on PCs (generic-x86-64). Attaching BPF
 programs at the same place (tcx, Linux 6.6 and later) needs no module. There,
 iptables also lacks the matches for the bridge's ports and for MAC addresses, so
-the programs put marks on the frames for it: see firewall.bridged_rules.
+the programs put marks on the frames for it: see firewall.py.
 
 The programs are attached for as long as this process runs."""
 
@@ -188,6 +189,18 @@ def programs(mac, mark, index, stations, internet):
             ("bridge", "ingress", bridge_in)]
 
 
+def mark_program(internet):
+    """Marks what comes from the devices in the map, with its values."""
+    p = Program()
+    p.read_addresses()
+    p.unless_in(internet, SRC, "next")
+    p.op(0x61, 7, 0)
+    p.op(0x63, 6, 7, CTX_MARK)
+    p.label("next")
+    p.ret(NEXT)
+    return p
+
+
 def _bpf(command, attr):
     number = SYSCALL.get(platform.machine())
     if number is None:
@@ -205,17 +218,17 @@ def _key(mac):
     return ctypes.create_string_buffer(bytes.fromhex(mac.replace(":", "")), 6)
 
 
-class BpfFilters:
-    # Which marks the frames get, for iptables: see firewall.bridged_rules
-    marks = True
+class InternetMarks:
+    """The modes that route: marks for the devices' own internet setting."""
 
-    def __init__(self, interface, wifi, uplink, bridge, mac, mark):
-        self._links = {"upstream": interface, "wifi": wifi, "uplink": uplink, "bridge": bridge}
-        self._mac = mac
-        self._mark = mark
+    def __init__(self, wifi):
+        self._links = {"wifi": wifi}
         self._fds = []
-        self._stations = self._internet = None
+        self._internet = None
         self._overrides = {}
+
+    def _programs(self, index):
+        return [("wifi", "ingress", mark_program(self._internet))]
 
     def _keep(self, what, command, attr):
         try:
@@ -225,19 +238,21 @@ class BpfFilters:
         self._fds.append(fd)
         return fd
 
+    def _map(self):
+        """From MAC addresses to numbers."""
+        return self._keep("map", MAP_CREATE,
+                          struct.pack("=IIIII", MAP_TYPE_HASH, 6, 4, MAX_CLIENTS, 0))
+
     def start(self):
         """Raises RuntimeError."""
-        new_map = struct.pack("=IIIII", MAP_TYPE_HASH, 6, 4, MAX_CLIENTS, 0)
-        self._stations = self._keep("map", MAP_CREATE, new_map)
-        self._internet = self._keep("map", MAP_CREATE, new_map)
+        self._internet = self._map()
         try:
             index = {role: int(open(f"/sys/class/net/{name}/ifindex").read())
                      for role, name in self._links.items()}
         except OSError as err:
             raise RuntimeError(f"BPF: {err}") from None
         loaded = []
-        for role, direction, program in programs(self._mac, self._mark, index,
-                                                 self._stations, self._internet):
+        for role, direction, program in self._programs(index):
             code = program.assemble()
             code_buf = ctypes.create_string_buffer(code, len(code))
             license_buf = ctypes.create_string_buffer(b"MIT")
@@ -253,7 +268,7 @@ class BpfFilters:
     def stop(self):
         while self._fds:
             os.close(self._fds.pop())
-        self._stations = self._internet = None
+        self._internet = None
         self._overrides = {}
 
     @staticmethod
@@ -267,6 +282,38 @@ class BpfFilters:
             _bpf(MAP_UPDATE, struct.pack("=IIQQQ", table, 0, ctypes.addressof(key),
                                          ctypes.addressof(val), 0))
 
+    def set_internet(self, overrides):
+        """{mac: True/False}: the devices whose internet access isn't the
+        default. Raises RuntimeError."""
+        try:
+            for mac in set(self._overrides) - set(overrides):
+                self._set(self._internet, mac)
+                del self._overrides[mac]
+            for mac, allowed in overrides.items():
+                if self._overrides.get(mac) != allowed:
+                    self._set(self._internet, mac,
+                              firewall.MARK_WIFI_ALLOWED if allowed else firewall.MARK_WIFI_DENIED)
+                    self._overrides[mac] = allowed
+        except OSError as err:
+            raise RuntimeError(f"BPF: {err.strerror}") from None
+
+
+class BpfFilters(InternetMarks):
+    """l2_bridge mode: these marks, and passing on the frames."""
+    # iptables goes by the marks: see firewall.bridged_rules
+    marks = True
+
+    def __init__(self, interface, wifi, uplink, bridge, mac, mark):
+        super().__init__(wifi)
+        self._links = {"upstream": interface, "wifi": wifi, "uplink": uplink, "bridge": bridge}
+        self._mac = mac
+        self._mark = mark
+        self._stations = None
+
+    def _programs(self, index):
+        self._stations = self._map()
+        return programs(self._mac, self._mark, index, self._stations, self._internet)
+
     def add_client(self, mac):
         """Raises RuntimeError."""
         try:
@@ -279,12 +326,3 @@ class BpfFilters:
             self._set(self._stations, mac)
         except OSError:
             pass
-
-    def set_internet(self, overrides):
-        """{mac: True/False}: the devices whose internet access isn't the default."""
-        for mac in set(self._overrides) - set(overrides):
-            self._set(self._internet, mac)
-        for mac, allowed in overrides.items():
-            self._set(self._internet, mac,
-                      firewall.MARK_WIFI_ALLOWED if allowed else firewall.MARK_WIFI_DENIED)
-        self._overrides = dict(overrides)
