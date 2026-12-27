@@ -1,6 +1,6 @@
 ---
 name: Wi-Fi Router
-version: 1.2.0
+version: 1.2.1
 slug: wifi-router
 description: >-
   Wi-Fi access point for your IoT devices, with DHCP, internet and LAN control per
@@ -20,6 +20,8 @@ host_dbus: true
 privileged:
   - NET_ADMIN
   - NET_RAW
+  # l2_bridge mode, where the kernel lacks traffic control (tc) modules
+  - BPF
 devices:
   - /dev/rfkill
 services:

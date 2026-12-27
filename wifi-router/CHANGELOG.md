@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1] l2_bridge mode on PCs
+
+- l2_bridge mode starts on Home Assistant OS for PCs (generic-x86-64), where it
+  stopped with "Specified qdisc kind is unknown" (#48): that kernel has no traffic
+  control (tc) modules, so the app uses small BPF programs there instead. The app
+  asks for one more privilege for this, `BPF`. Where tc works, e.g. on the
+  Raspberry Pi 5, nothing changes.
+
 ## [1.2.0] A real bridge to the LAN
 
 - New mode `l2_bridge` (#48): the Wi-Fi and the LAN become one network, as with a

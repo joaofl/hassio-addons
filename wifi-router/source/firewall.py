@@ -28,6 +28,11 @@ PRIVATE_NETWORKS6 = ("fc00::/7",)
 # link-local traffic reach the LAN too
 BRIDGED_NETWORKS = (*PRIVATE_NETWORKS, "224.0.0.0/4", "255.255.255.255/32")
 BRIDGED_NETWORKS6 = (*PRIVATE_NETWORKS6, "fe80::/10", "ff00::/8")
+# On what the bridge forwards, where the BPF programs of tcx.py mark it: from
+# the LAN, and from a device whose internet access is the default, or its own
+MARK_LAN = 0x5750
+MARK_WIFI, MARK_WIFI_ALLOWED, MARK_WIFI_DENIED = 0x5760, 0x5761, 0x5762
+MARK_WIFI_ANY = f"{MARK_WIFI:#x}/0xfff0"
 
 
 def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
@@ -62,19 +67,30 @@ def forward_rules(cfg, upstream, internet_overrides, ipv6=False):
     return rules
 
 
-def bridged_rules(cfg, upstream, internet_overrides, ipv6=False):
+def bridged_rules(cfg, upstream, internet_overrides, ipv6=False, marks_on=None):
     """The rules of FORWARD_CHAIN in l2_bridge mode, where iptables sees what
-    the bridge forwards (br_netfilter): matched by the bridge's ports. Also
-    needed to allow it all, as Docker's policy is to drop it."""
+    the bridge forwards (br_netfilter): matched by the bridge's ports, or with
+    marks_on, the bridge's name, by the marks of tcx.py. Also needed to allow it
+    all, as Docker's policy is to drop it."""
     def bridged(port_in, port_out):
         return ["-m", "physdev", "--physdev-is-bridged", "--physdev-in", port_in,
                 "--physdev-out", port_out]
-    to_lan = bridged(cfg.interface, upstream)
+
+    def marked(mark):
+        return ["-i", marks_on, "-o", marks_on, "-m", "mark", "--mark", mark]
+    if marks_on:
+        to_lan, to_wifi = marked(MARK_WIFI_ANY), marked(f"{MARK_LAN:#x}")
+        own_internet = [(marked(f"{MARK_WIFI_ALLOWED:#x}"), True),
+                        (marked(f"{MARK_WIFI_DENIED:#x}"), False)]
+    else:
+        to_lan, to_wifi = bridged(cfg.interface, upstream), bridged(upstream, cfg.interface)
+        own_internet = [([*to_lan, "-m", "mac", "--mac-source", mac], allowed)
+                        for mac, allowed in sorted(internet_overrides.items())]
     reject = ["-j", "DROP"]
     # What the clients need to get on the network and find names: DHCP and
     # DNS, and for IPv6 also neighbour and router discovery
     rules = [
-        [*bridged(upstream, cfg.interface), "-j", "ACCEPT"],
+        [*to_wifi, "-j", "ACCEPT"],
         [*to_lan, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"],
         [*to_lan, "-p", "udp", "--dport", "547" if ipv6 else "67", "-j", "ACCEPT"],
     ]
@@ -87,9 +103,8 @@ def bridged_rules(cfg, upstream, internet_overrides, ipv6=False):
                   for proto in ("udp", "tcp")]
     for net in networks:
         rules.append([*to_lan, "-d", net] + (["-j", "ACCEPT"] if cfg.client_lan else reject))
-    for mac, allowed in sorted(internet_overrides.items()):
-        rules.append([*to_lan, "-m", "mac", "--mac-source", mac]
-                     + (["-j", "ACCEPT"] if allowed else reject))
+    for match, allowed in own_internet:
+        rules.append(match + (["-j", "ACCEPT"] if allowed else reject))
     rules.append([*to_lan] + (["-j", "ACCEPT"] if cfg.client_internet else reject))
     return rules
 
@@ -132,10 +147,13 @@ class Firewall:
         if not self._ipt("-t", table, "-C", parent, "-j", chain, check=False):
             self._ipt("-t", table, "-I", parent, "1", "-j", chain)
 
-    def apply(self, cfg, upstream, internet_overrides):
-        rules = bridged_rules if cfg.mode == "l2_bridge" else forward_rules
-        self._chain("filter", FORWARD_CHAIN, "FORWARD",
-                    rules(cfg, upstream, internet_overrides, self.ipv6))
+    def apply(self, cfg, upstream, internet_overrides, marks_on=None):
+        """marks_on: see bridged_rules."""
+        if cfg.mode == "l2_bridge":
+            rules = bridged_rules(cfg, upstream, internet_overrides, self.ipv6, marks_on)
+        else:
+            rules = forward_rules(cfg, upstream, internet_overrides, self.ipv6)
+        self._chain("filter", FORWARD_CHAIN, "FORWARD", rules)
         self._chain("nat", NAT_CHAIN, "POSTROUTING", nat_rules(cfg, upstream, self.ipv6))
 
     def remove(self):

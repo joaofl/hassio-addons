@@ -20,6 +20,7 @@ import lanbridge  # noqa: E402
 import mqtt_ha  # noqa: E402
 import netsetup  # noqa: E402
 import snoop  # noqa: E402
+import tcx  # noqa: E402
 import web  # noqa: E402
 import clients  # noqa: E402
 from clients import ClientStore  # noqa: E402
@@ -348,8 +349,85 @@ class TestL2Bridge(unittest.TestCase):
             lanbridge, "_sysfs", lambda i, n: "aa:aa:aa:aa:aa:aa"))
         return lanbridge.LanBridge("end0", "wlan0"), calls
 
+    def test_firewall_by_marks(self):
+        # Kernels without tc also lack iptables' physdev and mac matches
+        c = cfg(mode="l2_bridge", client_internet=True)
+        for ipv6 in (False, True):
+            rules = [" ".join(r) for r in firewall.bridged_rules(
+                c, lanbridge.PORT, {"aa:bb:cc:dd:ee:ff": False}, ipv6, lanbridge.BRIDGE)]
+            self.assertFalse([r for r in rules if "physdev" in r or "-m mac" in r])
+            on = "-i br-wifi -o br-wifi -m mark --mark"
+            self.assertEqual(rules[0], f"{on} 0x5750 -j ACCEPT")
+            self.assertEqual(rules[-3:], [f"{on} 0x5761 -j ACCEPT", f"{on} 0x5762 -j DROP",
+                                          f"{on} 0x5760/0xfff0 -j ACCEPT"])
+            # As many as with the ports: there, one for the device
+            self.assertEqual(len(rules), 1 + len(firewall.bridged_rules(
+                c, lanbridge.PORT, {"aa:bb:cc:dd:ee:ff": False}, ipv6)))
+
+    def _bpf(self, fail=None):
+        """The bpf() system calls, faked: [(command, attributes)]."""
+        calls = []
+
+        def bpf(command, attr):
+            calls.append((command, attr))
+            if command == fail:
+                raise OSError(1, "Operation not permitted")
+            return os.open(os.devnull, os.O_RDONLY)
+        self.enterContext(unittest.mock.patch.object(tcx, "_bpf", bpf))
+        self.enterContext(unittest.mock.patch.object(
+            tcx, "open", lambda path: unittest.mock.mock_open(read_data="7")(), create=True))
+        return calls
+
+    def test_without_tc(self):
+        # Home Assistant OS on a PC: "Specified qdisc kind is unknown"
+        bridge, calls = self._bridge(fail="tc qdisc replace")
+        bpf = self._bpf()
+        with self.assertLogs(level="INFO") as logs:
+            bridge.start()
+        self.assertIn("Bridging with BPF", logs.output[0])
+        self.assertTrue(bridge.filters.marks)
+        self.assertEqual([c for c, _ in bpf].count(tcx.LINK_CREATE), 5)
+        self.assertIn("ip link set end0 promisc on", calls)
+        del bpf[:], calls[:]
+        bridge.set_clients(["aa:bb:cc:dd:ee:01"])
+        bridge.set_clients([])
+        self.assertEqual([c for c, _ in bpf], [tcx.MAP_UPDATE, tcx.MAP_DELETE])
+        self.assertEqual(calls, [])
+        fds = list(bridge.filters._fds)
+        bridge.stop()
+        # Closing them detaches the programs
+        for fd in fds:
+            self.assertRaises(OSError, os.fstat, fd)
+
+    def test_without_tc_and_bpf(self):
+        bridge, calls = self._bridge(fail="tc qdisc replace")
+        self._bpf(fail=tcx.PROG_LOAD)
+        with self.assertRaisesRegex(RuntimeError, "tc qdisc replace.*BPF: program.*not permitted"):
+            bridge.start()
+        self.assertIn("ip link del br-wifi", calls)
+        self.assertNotIn("ip link set end0 promisc on", calls)
+
+    def test_bpf_programs(self):
+        index = {"upstream": 2, "wifi": 3, "uplink": 5, "bridge": 4}
+        programs = tcx.programs("02:00:00:aa:00:05", 0x5752, index, 10, 11)
+        self.assertEqual([p[:2] for p in programs], [
+            ("upstream", "ingress"), ("upstream", "egress"), ("wifi", "ingress"),
+            ("uplink", "ingress"), ("bridge", "ingress")])
+        for _, _, program in programs:
+            code = program.assemble()
+            size = len(code) // 8
+            self.assertEqual(code[-8], 0x95)    # ends with exit
+            for i in range(size):
+                op, _, off, _ = struct.unpack_from("<BBhi", code, i * 8)
+                if op & 7 in (5, 6) and op not in (0x85, 0x95):
+                    self.assertTrue(0 <= off and i + 1 + off < size)
+        # What was passed on already is let through first, or it would go around
+        for _, _, program in programs[:2]:
+            self.assertEqual(program.code[2][0::4], (0x56, 0x5752))
+
     def test_undone_when_it_fails(self):
         bridge, calls = self._bridge(fail="matchall")
+        self._bpf(fail=tcx.MAP_CREATE)
         with self.assertRaisesRegex(RuntimeError, "kernel may lack"):
             bridge.start()
         for undo in ("tc qdisc del dev end0 clsact", "ip link del wr-up", "ip link del br-wifi"):
@@ -368,12 +446,23 @@ class TestL2Bridge(unittest.TestCase):
             lanbridge.clean_up("wlan0")
         self.assertEqual(calls, [])
 
+    def test_clean_up_after_bpf(self):
+        # Killed: the programs are gone, the bridge and promiscuous mode aren't
+        _, calls = self._bridge()
+        with unittest.mock.patch.object(os, "listdir", return_value=["end0", "wlan0", "br-wifi",
+                                                                     "wr-lan", "wr-up"]), \
+                unittest.mock.patch.object(lanbridge, "_sysfs", lambda i, n: "end0"), \
+                self.assertLogs(level="INFO"):
+            lanbridge.clean_up("wlan0")
+        self.assertIn("ip link set end0 promisc off", calls)
+        self.assertIn("ip link del br-wifi", calls)
+
     def test_start_stop_and_clients(self):
         bridge, calls = self._bridge()
         bridge.start()
         self.assertIn("ip link set end0 promisc on", calls)
         # The host's own interface is never taken down, moved or readdressed
-        self.assertFalse([c for c in calls if c.startswith("ip") and " end0" in c and "promisc" not in c])
+        self.assertFalse([c for c in calls if c.startswith("ip link set end0") and "promisc" not in c])
         del calls[:]
         bridge.set_clients(["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"])
         self.assertEqual(len(calls), 2)

@@ -13,6 +13,8 @@ tc filters next to it pass on the frames of the Wi-Fi devices:
   A veth pair links it to the Ethernet interface.
 - Between the devices and the host: directly, as if they came in from the LAN.
 
+Where the kernel lacks the tc modules, BPF programs do the same: see tcx.py.
+
 The host keeps its connection whatever happens here, and all of it is gone
 after a reboot."""
 
@@ -21,6 +23,7 @@ import os
 import threading
 
 import netsetup
+import tcx
 from config import ConfigError
 
 log = logging.getLogger(__name__)
@@ -100,17 +103,55 @@ def host_filters(interface, wifi, mac):
     ]
 
 
+class TcFilters:
+    # iptables matches the bridge's ports and the devices' MAC addresses
+    marks = False
+
+    def __init__(self, interface, wifi, mac):
+        self.interface = interface
+        self.wifi = wifi
+        self._mac = mac
+        self._clients = {}
+
+    def start(self):
+        """Raises RuntimeError."""
+        for link in (self.interface, self.wifi, UPLINK, BRIDGE):
+            _tc("qdisc", "replace", "dev", link, "clsact")
+        for args in host_filters(self.interface, self.wifi, self._mac):
+            _tc(*args)
+
+    def stop(self):
+        for link in (self.interface, self.wifi, UPLINK, BRIDGE):
+            _tc("qdisc", "del", "dev", link, "clsact", check=False)
+        self._clients = {}
+
+    def add_client(self, mac):
+        """Raises RuntimeError."""
+        handle = next(n for n in range(1, 65536) if n not in self._clients.values())
+        _tc("filter", "add", "dev", self.interface, "egress", "protocol", "all",
+            "pref", CLIENT_PREF, "handle", str(handle), "flower", "dst_mac", mac,
+            "action", "mirred", "egress", "redirect", "dev", self.wifi)
+        self._clients[mac] = handle
+
+    def remove_client(self, mac):
+        _tc("filter", "del", "dev", self.interface, "egress", "protocol", "all",
+            "pref", CLIENT_PREF, "handle", str(self._clients.pop(mac)), "flower", check=False)
+
+    def set_internet(self, overrides):
+        """Nothing to do: iptables knows the devices by their MAC address."""
+
+
 class LanBridge:
     def __init__(self, interface, wifi):
         self.interface = interface
         self.wifi = wifi
+        self.filters = None
         self._promisc = False
-        self._clients = {}
+        self._clients = set()
         self._lock = threading.Lock()
 
     def start(self):
         """Raises RuntimeError, after undoing what it did."""
-        mac = _sysfs(self.interface, "address")
         # An empty one may be left from a run that was cut short
         if any(_tc("filter", "show", "dev", self.interface, direction, check=False).stdout.strip()
                for direction in ("ingress", "egress")):
@@ -119,15 +160,14 @@ class LanBridge:
         try:
             _ip("link", "add", BRIDGE, "type", "bridge", "stp_state", "0", "mcast_snooping", "0")
             _ip("link", "add", PORT, "type", "veth", "peer", "name", UPLINK)
+            # For clean_up
+            _ip("link", "set", UPLINK, "alias", self.interface)
             for link in (BRIDGE, PORT, UPLINK):
                 netsetup.run(["nmcli", "device", "set", link, "managed", "no"])
                 # Only for passing on frames: no addresses, no ARP answers
                 _ip("link", "set", link, "addrgenmode", "none", "arp", "off")
             _ip("link", "set", PORT, "master", BRIDGE)
-            for link in (self.interface, self.wifi, UPLINK, BRIDGE):
-                _tc("qdisc", "replace", "dev", link, "clsact")
-            for args in host_filters(self.interface, self.wifi, mac):
-                _tc(*args)
+            self._start_filters()
             for link in (BRIDGE, PORT, UPLINK):
                 _ip("link", "set", link, "up")
             # Also receive the frames for the devices' addresses. Even if it
@@ -136,38 +176,49 @@ class LanBridge:
             _ip("link", "set", self.interface, "promisc", "on")
         except RuntimeError as err:
             self.stop()
-            raise RuntimeError(f"l2_bridge mode: {err}. This host's kernel may lack the traffic "
-                               "control (tc) features it needs; use router or bridge mode") from None
+            raise RuntimeError(f"l2_bridge mode: {err}. This host's kernel may lack the features "
+                               "it needs; use router or bridge mode") from None
+
+    def _start_filters(self):
+        """With tc, or where the kernel lacks its modules, with BPF programs."""
+        mac = _sysfs(self.interface, "address")
+        self.filters = TcFilters(self.interface, self.wifi, mac)
+        try:
+            self.filters.start()
+            return
+        except RuntimeError as err:
+            tc_error = err
+            self.filters.stop()
+        self.filters = tcx.BpfFilters(self.interface, self.wifi, UPLINK, BRIDGE, mac, int(MARK, 16))
+        try:
+            self.filters.start()
+        except RuntimeError as err:
+            raise RuntimeError(f"{tc_error}; {err}") from None
+        log.info("Bridging with BPF: this host's kernel lacks traffic control (tc) modules")
 
     def stop(self):
-        # In this order: clean_up finds a stop that was cut short by the
-        # filters and the bridge
+        # In this order: clean_up finds a stop that was cut short by the bridge
         if self._promisc:
             _ip("link", "set", self.interface, "promisc", "off", check=False)
             self._promisc = False
-        for link in (self.interface, self.wifi):
-            _tc("qdisc", "del", "dev", link, "clsact", check=False)
+        if self.filters:
+            self.filters.stop()
         for link in (UPLINK, BRIDGE):
             _ip("link", "del", link, check=False)
-        self._clients = {}
+        self._clients = set()
 
     def set_clients(self, macs):
         """The connected devices: what the host sends to them goes to the Wi-Fi."""
         with self._lock:
-            for mac in set(self._clients) - set(macs):
-                _tc("filter", "del", "dev", self.interface, "egress", "protocol", "all",
-                    "pref", CLIENT_PREF, "handle", str(self._clients.pop(mac)), "flower",
-                    check=False)
-            for mac in set(macs) - set(self._clients):
-                handle = next(n for n in range(1, 65536) if n not in self._clients.values())
-                result = _tc("filter", "add", "dev", self.interface, "egress", "protocol", "all",
-                             "pref", CLIENT_PREF, "handle", str(handle), "flower", "dst_mac", mac,
-                             "action", "mirred", "egress", "redirect", "dev", self.wifi,
-                             check=False)
-                if result.returncode == 0:
-                    self._clients[mac] = handle
-                else:
-                    log.warning(f"Home Assistant can't reach {mac}: {result.stderr.strip()}")
+            for mac in self._clients - set(macs):
+                self.filters.remove_client(mac)
+                self._clients.discard(mac)
+            for mac in set(macs) - self._clients:
+                try:
+                    self.filters.add_client(mac)
+                    self._clients.add(mac)
+                except RuntimeError as err:
+                    log.warning(f"Home Assistant can't reach {mac}: {err}")
 
 
 def clean_up(wifi):
@@ -177,6 +228,10 @@ def clean_up(wifi):
     if not {BRIDGE, PORT, UPLINK} & set(links):
         return
     log.info("Removing the bridge of a run that was cut short")
+    # BPF programs are gone with the run, but not this
+    upstream = _sysfs(UPLINK, "ifalias")
+    if upstream in links:
+        _ip("link", "set", upstream, "promisc", "off", check=False)
     for interface in links:
         if interface in (wifi, BRIDGE, PORT, UPLINK):
             continue
@@ -185,6 +240,7 @@ def clean_up(wifi):
         # Ours, by the mark: see host_filters
         if MARK in filters:
             left = LanBridge(interface, wifi)
+            left.filters = TcFilters(interface, wifi, None)
             left._promisc = True
             left.stop()
     LanBridge(BRIDGE, wifi).stop()

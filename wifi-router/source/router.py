@@ -293,11 +293,16 @@ class Router:
 
     def _apply_firewall(self):
         overrides = self.store.internet_overrides(self.cfg.client_internet)
-        # In l2_bridge mode, the bridge's port towards the LAN
-        upstream = lanbridge.PORT if self.cfg.mode == "l2_bridge" else self.upstream
+        upstream, marks_on = self.upstream, None
+        if self.cfg.mode == "l2_bridge":
+            # The bridge's port towards the LAN
+            upstream = lanbridge.PORT
+            self._bridge.filters.set_internet(overrides)
+            if self._bridge.filters.marks:
+                marks_on = lanbridge.BRIDGE
         for fw in (self.firewall, self.firewall6):
             if fw:
-                fw.apply(self.cfg, upstream, overrides)
+                fw.apply(self.cfg, upstream, overrides, marks_on)
 
     # Running
 

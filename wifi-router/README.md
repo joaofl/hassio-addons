@@ -137,16 +137,17 @@ bridged.
 
 Home Assistant's own network connection and settings stay as they are: the app passes
 the devices' traffic on between the Wi-Fi and the Ethernet interface, with traffic
-control (`tc`) filters and a small internal bridge, `br-wifi`. They are gone when the
-app stops, and after a reboot.
+control (`tc`) filters, or BPF programs where the kernel lacks those, and a small
+internal bridge, `br-wifi`. They are gone when the app stops, and after a reboot.
 
 Things to know:
 
 - Coming from router mode, the devices get new addresses. Update what has the old ones:
   integrations in Home Assistant, and devices set to reach it at `192.168.50.1`.
-- It needs traffic control features in Home Assistant's kernel. Home Assistant OS has
-  them on the Raspberry Pi 5; elsewhere, the app says so in its log if they are missing,
-  and stops. Router and bridge mode don't need them.
+- It needs traffic control modules or BPF (Linux 6.6 or later) in Home Assistant's
+  kernel. Home Assistant OS has the first on the Raspberry Pi 5, and the second on PCs
+  (generic-x86-64). If both are missing, the app says so in its log, and stops. Router
+  and bridge mode don't need them.
 - When Home Assistant runs in a virtual machine, its virtual network card must allow
   other MAC addresses ("promiscuous mode" and "forged transmits" in VMware, for example).
 - When a device moves to another access point of your LAN without signing off, Home
